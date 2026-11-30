@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use lsdocs_apidoc::{Item, ItemKind};
 use lsdocs_apidoc_plugin::{Extracted, Language};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
-use lsdocs_plugin_sdk::protocol::{InitializeParams, SiteInfo};
+use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run_transform_in};
 use serde_json::{Value, json};
 
@@ -254,9 +254,9 @@ async fn documents_a_crate_with_references() {
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
-            site: SiteInfo {
+            project: ProjectInfo {
                 root: Some(root().to_string_lossy().into_owned()),
-                ..SiteInfo::default()
+                ..ProjectInfo::default()
             },
             ..InitializeParams::default()
         },
