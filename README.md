@@ -1,7 +1,8 @@
 # lsdocs-apidoc-rust
 
-Part of [lsdocs](https://github.com/lsdocs), a static-site generator whose
-parsers, transformers and renderers are plugins.
+Part of [lsdocs](https://github.com/lsdocs), a documentation processor
+built on an LSP-style protocol, whose parsers, transformers and renderers
+are plugins.
 
 `crates/apidoc-rust` (`lsdocs-apidoc-rust`, builtin `apidoc-rust`):
 documents Rust crates from rustdoc's JSON output, in the `rs` domain. It
