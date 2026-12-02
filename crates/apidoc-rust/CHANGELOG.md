@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/lsdocs/lsdocs-apidoc-rust/compare/lsdocs-apidoc-rust/v0.1.0...lsdocs-apidoc-rust/v0.1.1) - 2026-12-02
+
+### Other
+
+- *(apidoc-rust)* protocol 1.0-rc.1, project root in tests ([#12](https://github.com/lsdocs/lsdocs-apidoc-rust/pull/12))
+- parse with lsdocs-parser-markdown's myst dialect ([#10](https://github.com/lsdocs/lsdocs-apidoc-rust/pull/10))
+
 ## [0.1.0](https://github.com/lsdocs/lsdocs-apidoc-rust/releases/tag/lsdocs-apidoc-rust/v0.1.0) - 2026-11-22
 
 ### Added
