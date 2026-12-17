@@ -105,6 +105,10 @@ fn above<'a>(
     lines: &[(usize, &'a str)],
     first: usize,
 ) -> Option<Vec<(usize, &'a str, &'static str)>> {
+    // A line past the end (the file changed after rustdoc ran).
+    if first > lines.len() {
+        return None;
+    }
     let mut i = first;
     while i > 0 && lines[i - 1].1.trim_start().starts_with("#[") {
         i -= 1;
@@ -141,6 +145,12 @@ mod tests {
         assert_eq!(check(source, 1, "The crate.\n\nMore.").len(), 3);
         assert_eq!(check(source, 9, "Adds.\n\n    code"), [34, 43, 48]);
         assert_eq!(check(source, 12, "Indented.").len(), 1);
+    }
+
+    #[test]
+    fn line_past_the_end_has_no_lines() {
+        // The file changed after rustdoc ran.
+        assert!(docs_lines("/// Hi.\nfn f() {}\n", 40, "Hi.").is_empty());
     }
 
     #[test]
