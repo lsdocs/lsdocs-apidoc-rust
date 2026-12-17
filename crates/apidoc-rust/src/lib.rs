@@ -55,6 +55,7 @@
 mod cargo;
 mod docs;
 mod extract;
+mod lines;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -167,8 +168,10 @@ impl Language for Rust {
         }
         files.sort();
         files.dedup();
+        let mut items = extract::finish(crates);
+        lines::set(&mut items, root);
         Ok(Extracted {
-            items: extract::finish(crates),
+            items,
             files,
             diagnostics,
         })
