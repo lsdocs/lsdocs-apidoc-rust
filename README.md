@@ -17,6 +17,10 @@ documentation (https://lsdocs.github.io, "apidoc-rust").
 
 ## Known limitations
 
+- Problems lsdocs finds in doc comments point into the source file only
+  for `///` and `//!` comments the extractor passes on unchanged: docs
+  with intra-doc links it rewrote, hidden `#` example lines, or from
+  `#[doc = ...]` attributes are reported without a place.
 - Types in signatures are text, not links to their items (rustdoc's
   JSON has the ids to link them).
 - Links to unpublished crates go to docs.rs pages that do not exist

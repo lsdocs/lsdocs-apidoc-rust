@@ -502,3 +502,32 @@ fn assert_declares(
     let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
     assert_eq!(names(&defines["roles"]), prefixed);
 }
+
+#[test]
+/// Rustdoc's spans place doc comments: mapped lines are the docs text.
+/// (Docs with rewritten links or hidden example lines are not mapped.)
+fn rustdoc_items_get_docs_lines() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let mut mapped = 0;
+    let mut documented = 0;
+    for item in found.items.iter().flat_map(Item::walk) {
+        let Some(docs) = &item.docs else { continue };
+        documented += 1;
+        if item.docs_lines.is_empty() {
+            continue;
+        }
+        mapped += 1;
+        let file = item.location.as_ref().unwrap().file.clone();
+        let source = std::fs::read_to_string(root().join(file)).unwrap();
+        for (line, &at) in docs.lines().zip(&item.docs_lines) {
+            let at = at as usize;
+            assert_eq!(
+                &source[at..at + line.len()],
+                line,
+                "{}",
+                item.qualified("::")
+            );
+        }
+    }
+    assert!(mapped * 2 > documented, "{mapped}/{documented}");
+}
