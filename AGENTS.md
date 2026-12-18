@@ -56,3 +56,7 @@ The nightly the plugin runs (`NIGHTLY` in `crates/apidoc-rust/src/lib.rs`,
 `nightly-2026-11-14`) is also named in README.md; a test checks they
 agree. `nur test` installs it (`nightly` in the nurfile reads `NIGHTLY`). Changing it means changing
 `rustdoc-types` (pinned exactly) to the format that nightly writes.
+
+| Path | What |
+|---|---|
+| `crates/apidoc-rust` | `lsdocs-apidoc-rust`: the plugin, and its executable (`src/bin`; `pyproject.toml` for PyPI). |
