@@ -2,6 +2,8 @@
 //!
 //! See [`Point`], [the shapes](shapes) and [`Vec`].
 
+#![feature(trait_alias, extern_types)]
+
 use std::fmt;
 
 pub mod shapes;
@@ -162,4 +164,12 @@ macro_rules! point {
     ($x:expr, $y:expr) => {
         $crate::Point::new($x, $y)
     };
+}
+
+/// Areas that can be copied.
+pub trait CopyArea = Area + Copy;
+
+unsafe extern "C" {
+    /// Something foreign.
+    pub type Opaque;
 }

@@ -9,7 +9,7 @@ use lsdocs_apidoc::{Item, ItemKind};
 use lsdocs_apidoc_plugin::{Extracted, Language};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run};
 use serde_json::{Value, json};
 
 use super::{Rust, plugin};
@@ -72,6 +72,7 @@ fn extracts_a_crate() {
     assert_eq!(
         names,
         [
+            "Opaque",
             "shapes",
             "Revealed",
             "Circle",
@@ -87,6 +88,7 @@ fn extracts_a_crate() {
             "raw",
             "later",
             "old",
+            "CopyArea",
             "point",
             "Secret",
             "globbed"
@@ -414,7 +416,7 @@ fn declares_the_rust_vocabulary() {
         .collect();
     let expected: Vec<(String, Vec<String>)> = [
         ("fn", &["function", "method"][..]),
-        ("method", &["method"]),
+        ("method", &["function", "method"]),
         ("mod", &["module"]),
         ("struct", &["struct"]),
         ("enum", &["enum"]),
@@ -424,7 +426,7 @@ fn declares_the_rust_vocabulary() {
         ("field", &["field"]),
         ("variant", &["variant"]),
         ("static", &["static"]),
-        ("type", &["type"]),
+        ("type", &["type", "struct", "enum", "union", "trait"]),
         ("const", &["constant"]),
         ("obj", &[]),
     ]
@@ -480,6 +482,12 @@ async fn run_page(
     lsdocs_plugin_sdk::doctree::Document,
     Vec<lsdocs_plugin_sdk::protocol::Diagnostic>,
 )> {
+    run_crates(json!(["tests/fixture"]), page).await.documents
+}
+
+/// Runs the plugin's hooks on `page` (`guide.md`) and `crates`, with no
+/// diagnostics: the pages out and the collections written.
+async fn run_crates(crates: Value, page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -489,7 +497,7 @@ async fn run_page(
             },
             ..InitializeParams::default()
         },
-        with_target(json!({"crates": ["tests/fixture"]})),
+        with_target(json!({"crates": crates})),
     );
     let declared = declared_syntax(&plugin, &init);
     let (guide, diagnostics) =
@@ -503,11 +511,112 @@ async fn run_page(
             lsdocs_parser_rst::plugin(),
         ],
     );
-    let out = run_hooks_in(&plugin, &ctx, vec![guide]).await.unwrap();
-    for (doc, diagnostics) in &out {
+    let out = run(&plugin, &ctx, vec![guide]).await.unwrap();
+    assert!(
+        out.project_diagnostics.is_empty(),
+        "{:?}",
+        out.project_diagnostics
+    );
+    for (doc, diagnostics) in &out.documents {
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
     }
     out
+}
+
+/// The roles are rustdoc's disambiguators: `type@` takes any type,
+/// `method@` (as `fn@`) any function, associated functions without
+/// `self` included.
+#[tokio::test]
+async fn roles_follow_rustdoc() {
+    let page = "```{rs:current-module} geo\n```\n\nSee {rs:type}`Point`, {rs:type}`Area`, {rs:type}`Pair`, {rs:method}`Point::new` and {rs:method}`Point::norm`.\n";
+    let out = run_crates(json!(["tests/fixture"]), page).await;
+    let (guide, _) = &out.documents[0];
+    let urls: Vec<String> = links(&guide.children)
+        .into_iter()
+        .map(|l| l.rsplit(" -> ").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "api/rs/geo.md#rs.geo.Point",
+            "api/rs/geo.md#rs.geo.Area",
+            "api/rs/geo.md#rs.geo.Pair",
+            "api/rs/geo.md#rs.geo.Point.new",
+            "api/rs/geo.md#rs.geo.Point.norm"
+        ]
+    );
+    // What the resolver is told each role takes.
+    let roles: Vec<Value> = out
+        .entries("link-roles")
+        .into_iter()
+        .map(|e| e.value)
+        .collect();
+    for (role, kinds) in [
+        ("fn", json!(["function", "method"])),
+        ("method", json!(["function", "method"])),
+        ("type", json!(["type", "struct", "enum", "union", "trait"])),
+    ] {
+        let entry = json!({"domain": "rs", "role": role, "kinds": kinds, "domains": ["rs"]});
+        assert!(roles.contains(&entry), "no {entry} in {roles:#?}");
+    }
+}
+
+/// Every kind rustdoc documents is one of the domain's constructs, so an
+/// auto directive places it and a role links it: derive and attribute
+/// macros are macros, trait aliases traits, extern types type aliases,
+/// re-exports what they re-export.
+#[tokio::test]
+async fn every_kind_has_a_construct() {
+    let found = extract(json!({"crates": ["tests/fixture", "tests/fixture-macros"]}));
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    for (path, construct) in [
+        ("geo_macros::Shape", "macro"),
+        ("geo_macros::sized", "macro"),
+        ("geo::CopyArea", "trait"),
+        ("geo::Opaque", "type-alias"),
+        ("geo::HashMap", "struct"),
+        ("geo::Circle", "struct"),
+    ] {
+        assert_eq!(
+            find(&found.items, path).construct.as_deref(),
+            Some(construct),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        sig(&found.items, "geo_macros::Shape"),
+        "#[derive(Shape)]\n// helper attributes: #[shape]"
+    );
+    let page = "```{rs:current-module} geo\n```\n\n```{rs:auto-trait} CopyArea\n```\n\n```{rs:auto-type-alias} Opaque\n```\n\n```{rs:auto-struct} HashMap\n```\n\n```{rs:auto-macro} geo_macros::Shape\n```\n\n```{rs:auto-macro} geo_macros::sized\n```\n\nSee {rs:macro}`geo_macros::Shape`, {rs:trait}`CopyArea`, {rs:type}`Opaque` and {rs:struct}`HashMap`.\n";
+    let out = run_crates(json!(["tests/fixture", "tests/fixture-macros"]), page).await;
+    let (guide, _) = &out.documents[0];
+    let all = links(&guide.children);
+    for expected in [
+        "api/rs/geo_macros.md#rs.geo_macros.Shape",
+        "api/rs/geo.md#rs.geo.CopyArea",
+        "api/rs/geo.md#rs.geo.Opaque",
+        "api/rs/geo.md#rs.geo.HashMap",
+    ] {
+        assert!(
+            all.iter().any(|l| l.ends_with(&format!(" -> {expected}"))),
+            "no {expected}: {all:?}"
+        );
+    }
+    for expected in [
+        "pub trait CopyArea = Area + Copy;",
+        "pub type Opaque;",
+        "pub use std::collections::HashMap;",
+        "#[derive(Shape)]",
+        "#[sized]",
+    ] {
+        assert!(
+            guide.descendants().any(|n| matches!(
+                n,
+                Node::CodeBlock(c) if c.value.starts_with(expected)
+            )),
+            "no {expected}"
+        );
+    }
 }
 
 #[test]

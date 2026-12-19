@@ -45,11 +45,15 @@
 //!   content is the scope of that content, without it the current module
 //!   until the next. `rs:current-module` (alias `rs:currentmodule`) sets
 //!   the current module without describing it. The roles are rustdoc's
-//!   intra-doc link prefixes: `rs:fn` (functions and methods),
-//!   `rs:method`, `rs:mod`, `rs:struct`, `rs:enum`, `rs:union`,
-//!   `rs:trait`, `rs:macro`, `rs:field`, `rs:variant`, `rs:static`,
-//!   `rs:type` (type aliases), `rs:const` (constants), and `rs:obj`
-//!   (anything).
+//!   intra-doc link prefixes, taking what rustdoc's do: `rs:fn` and
+//!   `rs:method` (functions and methods), `rs:mod`, `rs:struct`,
+//!   `rs:enum`, `rs:union`, `rs:trait`, `rs:macro`, `rs:field`,
+//!   `rs:variant`, `rs:static`, `rs:type` (type aliases, structs, enums,
+//!   unions and traits), `rs:const` (constants), and `rs:obj` (anything).
+//!   Every item is one of the constructs: derive and attribute macros are
+//!   macros, trait aliases traits, extern types type aliases, and a
+//!   re-export of an item documented elsewhere is what it re-exports
+//!   (none for a primitive type).
 //!
 //! Settings: `crates` (required for generated pages), `toolchain` (default
 //! [`NIGHTLY`], one that writes the format this plugin reads; `""` runs
@@ -208,7 +212,9 @@ impl Language for Rust {
             // rustdoc's intra-doc link prefixes.
             roles: vec![
                 RoleDecl::new("fn", &["function", "method"]),
-                RoleDecl::new("method", &["method"]),
+                // `method@` is `fn@`: associated functions without `self`
+                // are functions.
+                RoleDecl::new("method", &["function", "method"]),
                 RoleDecl::new("mod", &["module"]),
                 RoleDecl::new("struct", &["struct"]),
                 RoleDecl::new("enum", &["enum"]),
@@ -218,7 +224,8 @@ impl Language for Rust {
                 RoleDecl::new("field", &["field"]),
                 RoleDecl::new("variant", &["variant"]),
                 RoleDecl::new("static", &["static"]),
-                RoleDecl::new("type", &["type"]),
+                // `type@`: anything in the type namespace.
+                RoleDecl::new("type", &["type", "struct", "enum", "union", "trait"]),
                 RoleDecl::new("const", &["constant"]),
                 RoleDecl::new("obj", &[]),
             ],
