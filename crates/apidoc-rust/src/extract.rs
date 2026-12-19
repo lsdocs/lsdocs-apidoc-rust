@@ -272,6 +272,17 @@ impl Walker<'_> {
         let mut full = path.to_vec();
         full.push(u.name.clone());
         let mut item = Item::new(ItemKind::Other("re-export".into()), full.clone());
+        // It is what it re-exports, as rustdoc's disambiguators see it.
+        item.construct =
+            u.id.and_then(|t| {
+                self.krate
+                    .index
+                    .get(&t)
+                    .map(|i| i.inner.item_kind())
+                    .or_else(|| self.krate.paths.get(&t).map(|s| s.kind))
+            })
+            .and_then(|k| construct(&k))
+            .map(str::to_owned);
         let last = u.source.rsplit("::").next().unwrap_or(&u.source);
         let text = if last == u.name {
             format!("pub use {};", u.source)
@@ -574,6 +585,7 @@ impl Walker<'_> {
             }
             ItemEnum::TraitAlias(t) => {
                 let mut item = Item::new(ItemKind::Other("trait alias".into()), full.clone());
+                item.construct = Some("trait".into());
                 item.signature = Some(text(format!(
                     "{pub_}trait {name}{} = {}{};",
                     types::params(&t.generics),
@@ -614,6 +626,7 @@ impl Walker<'_> {
             }
             ItemEnum::Static(s) => {
                 let mut item = Item::new(ItemKind::Variable, full.clone());
+                item.construct = Some("static".into());
                 item.ty = Some(types::ty(&s.type_));
                 let value = cut(&s.expr);
                 let value = if value.is_empty() {
@@ -630,6 +643,7 @@ impl Walker<'_> {
             }
             ItemEnum::ExternType => {
                 let mut item = Item::new(ItemKind::Other("extern type".into()), full.clone());
+                item.construct = Some("type-alias".into());
                 item.signature = Some(text(format!("{pub_}type {name};")));
                 item
             }
@@ -664,6 +678,8 @@ impl Walker<'_> {
                     }
                 };
                 let mut item = Item::new(kind, full.clone());
+                // `macro@` takes every macro.
+                item.construct = Some("macro".into());
                 item.signature = Some(self::text(text));
                 item
             }
@@ -827,6 +843,26 @@ impl Walker<'_> {
             self.add(path, format!("# Implementors\n\n{}", lines.join("\n")));
         }
     }
+}
+
+/// The construct of an item of rustdoc's `kind`: none for what is not
+/// documented as an item (primitive types, keywords, impls, ...).
+fn construct(kind: &RdKind) -> Option<&'static str> {
+    Some(match kind {
+        RdKind::Module => "module",
+        RdKind::Struct => "struct",
+        RdKind::Enum => "enum",
+        RdKind::Variant => "variant",
+        RdKind::Union => "union",
+        RdKind::StructField => "field",
+        RdKind::Trait | RdKind::TraitAlias => "trait",
+        RdKind::Function => "function",
+        RdKind::TypeAlias | RdKind::ExternType | RdKind::AssocType => "type-alias",
+        RdKind::Constant | RdKind::AssocConst => "constant",
+        RdKind::Static => "static",
+        RdKind::Macro | RdKind::ProcAttribute | RdKind::ProcDerive => "macro",
+        _ => return None,
+    })
 }
 
 fn negative(imp: &Impl) -> &'static str {

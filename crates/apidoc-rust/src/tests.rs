@@ -9,7 +9,7 @@ use lsdocs_apidoc::{Item, ItemKind};
 use lsdocs_apidoc_plugin::{Extracted, Language};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run};
 use serde_json::{Value, json};
 
 use super::{Rust, plugin};
@@ -72,6 +72,7 @@ fn extracts_a_crate() {
     assert_eq!(
         names,
         [
+            "Opaque",
             "shapes",
             "Revealed",
             "Circle",
@@ -87,6 +88,7 @@ fn extracts_a_crate() {
             "raw",
             "later",
             "old",
+            "CopyArea",
             "point",
             "Secret",
             "globbed"
@@ -250,34 +252,8 @@ fn reads_json_files_and_checks_their_format() {
 
 #[tokio::test]
 async fn documents_a_crate_with_references() {
-    let page = "```{rs:currentmodule} geo\n```\n\nSee {rs:struct}`Point`, {rs:fn}`~geo::Point::norm` and {rs:trait}`shapes::Circle`.\n\n```{rs:auto} total\n```\n";
-    let plugin = plugin();
-    let init = lsdocs_plugin_sdk::Setup::with_settings(
-        InitializeParams {
-            project: ProjectInfo {
-                root: Some(root().to_string_lossy().into_owned()),
-                ..ProjectInfo::default()
-            },
-            ..InitializeParams::default()
-        },
-        with_target(json!({"crates": ["tests/fixture"]})),
-    );
-    let declared = declared_syntax(&plugin, &init);
-    let (guide, diagnostics) =
-        lsdocs_parser_markdown::myst::parse_with_syntax("guide.md", page, &declared);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let ctx = context_with_parsers(
-        &plugin,
-        &init,
-        vec![
-            lsdocs_parser_markdown::myst::plugin(),
-            lsdocs_parser_rst::plugin(),
-        ],
-    );
-    let out = run_hooks_in(&plugin, &ctx, vec![guide]).await.unwrap();
-    for (doc, diagnostics) in &out {
-        assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
-    }
+    let page = "```{rs:current-module} geo\n```\n\nSee {rs:struct}`Point`, {rs:fn}`~geo::Point::norm` and {rs:trait}`shapes::Circle`.\n\n```{rs:auto-function} total\n```\n";
+    let out = run_page(page).await;
     let sources: Vec<&str> = out.iter().map(|(d, _)| d.source.as_str()).collect();
     assert_eq!(
         sources,
@@ -288,16 +264,6 @@ async fn documents_a_crate_with_references() {
             "api/rs/geo.shapes.md"
         ]
     );
-    let links = |nodes: &[Node]| -> Vec<String> {
-        nodes
-            .iter()
-            .flat_map(Node::descendants)
-            .filter_map(|n| match n {
-                Node::Link(l) => Some(format!("{} -> {}", plain_text(&l.children), l.url)),
-                _ => None,
-            })
-            .collect()
-    };
     let (guide, _) = &out[0];
     // `rs:trait` does not take a struct: shown, not linked.
     assert_eq!(
@@ -390,49 +356,293 @@ fn declared_syntax(
     .unwrap()
 }
 
+/// The constructs of the `rs` domain, in declaration order.
+const CONSTRUCTS: &[&str] = &[
+    "module",
+    "struct",
+    "enum",
+    "variant",
+    "union",
+    "trait",
+    "function",
+    "method",
+    "field",
+    "constant",
+    "static",
+    "type-alias",
+    "macro",
+];
+
+/// The roles of the `rs` domain: rustdoc's intra-doc link prefixes.
+const ROLES: &[&str] = &[
+    "fn", "method", "mod", "struct", "enum", "union", "trait", "macro", "field", "variant",
+    "static", "type", "const", "obj",
+];
+
 #[test]
-fn declares_hooks() {
-    assert_declares(
-        &plugin(),
-        "rs",
-        &[
-            "function", "method", "struct", "enum", "union", "trait", "type", "const", "static",
-            "macro", "field", "variant",
-        ],
-        &[
-            "fn", "method", "struct", "enum", "union", "trait", "type", "const", "static", "macro",
-            "field", "variant", "mod", "obj",
-        ],
+fn declares_the_rust_vocabulary() {
+    let vocabulary = Rust.vocabulary();
+    assert!(
+        vocabulary.problems().is_empty(),
+        "{:?}",
+        vocabulary.problems()
     );
+    let setup = lsdocs_plugin_sdk::testing::setup(&plugin(), InitializeParams::default());
+    let defines = serde_json::to_value(plugin().capabilities_for(&setup).defines).unwrap();
+    let names = |items: &Value| -> Vec<String> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut directives: Vec<String> = CONSTRUCTS
+        .iter()
+        .flat_map(|c| [format!("rs:{c}"), format!("rs:auto-{c}")])
+        .collect();
+    directives.extend([
+        "rs:current-module".to_owned(),
+        "rs:currentmodule".to_owned(),
+    ]);
+    assert_eq!(names(&defines["directives"]), directives);
+    let roles: Vec<String> = ROLES.iter().map(|r| format!("rs:{r}")).collect();
+    assert_eq!(names(&defines["roles"]), roles);
+    // What each role takes, as object types.
+    let takes: Vec<(String, Vec<String>)> = vocabulary
+        .roles
+        .iter()
+        .map(|r| (r.name.clone(), r.takes.clone()))
+        .collect();
+    let expected: Vec<(String, Vec<String>)> = [
+        ("fn", &["function", "method"][..]),
+        ("method", &["function", "method"]),
+        ("mod", &["module"]),
+        ("struct", &["struct"]),
+        ("enum", &["enum"]),
+        ("union", &["union"]),
+        ("trait", &["trait"]),
+        ("macro", &["macro"]),
+        ("field", &["field"]),
+        ("variant", &["variant"]),
+        ("static", &["static"]),
+        ("type", &["type", "struct", "enum", "union", "trait"]),
+        ("const", &["constant"]),
+        ("obj", &[]),
+    ]
+    .iter()
+    .map(|(n, t)| ((*n).to_owned(), t.iter().map(|t| (*t).to_owned()).collect()))
+    .collect();
+    assert_eq!(takes, expected);
 }
 
-/// Asserts the hooks and definitions `plugin` declares: the framework's
-/// `collect`, `generate` and `apply` for `domain`, with its object
-/// directives `objects` and roles `roles`.
-fn assert_declares(
-    plugin: &lsdocs_plugin_sdk::Plugin,
-    domain: &str,
-    objects: &[&str],
-    roles: &[&str],
-) {
-    let setup = lsdocs_plugin_sdk::testing::setup(
-        plugin,
-        lsdocs_plugin_sdk::protocol::InitializeParams::default(),
+#[tokio::test]
+async fn static_is_its_own_construct() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    assert_eq!(
+        find(&found.items, "geo::COUNT").construct.as_deref(),
+        Some("static")
     );
-    let capabilities = plugin.capabilities_for(&setup);
-    let directives: Vec<String> = objects
+    let page = "```{rs:currentmodule} geo\n```\n\nSee {rs:static}`COUNT` and {rs:const}`COUNT`.\n";
+    let out = run_page(page).await;
+    let (guide, _) = &out[0];
+    // `rs:const` takes constants only: shown, not linked.
+    assert_eq!(
+        links(&guide.children),
+        ["COUNT -> api/rs/geo.md#rs.geo.COUNT"]
+    );
+    let (geo, _) = &out[2];
+    let kind = geo
+        .descendants()
+        .find_map(|n| match n {
+            Node::ObjectTarget(t) if t.id == "rs.geo.COUNT" => Some(t.kind.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(kind, "static");
+}
+
+/// The links in `nodes`: text and URL.
+fn links(nodes: &[Node]) -> Vec<String> {
+    nodes
         .iter()
-        .chain(&["module", "currentmodule"])
-        .map(|d| format!("{domain}:{d}"))
+        .flat_map(Node::descendants)
+        .filter_map(|n| match n {
+            Node::Link(l) => Some(format!("{} -> {}", plain_text(&l.children), l.url)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs the plugin's hooks on `page` (`guide.md`) and the fixture crate,
+/// with no diagnostics: the pages out.
+async fn run_page(
+    page: &str,
+) -> Vec<(
+    lsdocs_plugin_sdk::doctree::Document,
+    Vec<lsdocs_plugin_sdk::protocol::Diagnostic>,
+)> {
+    run_crates(json!(["tests/fixture"]), page).await.documents
+}
+
+/// Runs the plugin's hooks on `page` (`guide.md`) and `crates`, with no
+/// diagnostics: the pages out and the collections written.
+async fn run_crates(crates: Value, page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
+    let plugin = plugin();
+    let init = lsdocs_plugin_sdk::Setup::with_settings(
+        InitializeParams {
+            project: ProjectInfo {
+                root: Some(root().to_string_lossy().into_owned()),
+                ..ProjectInfo::default()
+            },
+            ..InitializeParams::default()
+        },
+        with_target(json!({"crates": crates})),
+    );
+    let declared = declared_syntax(&plugin, &init);
+    let (guide, diagnostics) =
+        lsdocs_parser_markdown::myst::parse_with_syntax("guide.md", page, &declared);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let ctx = context_with_parsers(
+        &plugin,
+        &init,
+        vec![
+            lsdocs_parser_markdown::myst::plugin(),
+            lsdocs_parser_rst::plugin(),
+        ],
+    );
+    let out = run(&plugin, &ctx, vec![guide]).await.unwrap();
+    assert!(
+        out.project_diagnostics.is_empty(),
+        "{:?}",
+        out.project_diagnostics
+    );
+    for (doc, diagnostics) in &out.documents {
+        assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
+    }
+    out
+}
+
+/// The roles are rustdoc's disambiguators: `type@` takes any type,
+/// `method@` (as `fn@`) any function, associated functions without
+/// `self` included.
+#[tokio::test]
+async fn roles_follow_rustdoc() {
+    let page = "```{rs:current-module} geo\n```\n\nSee {rs:type}`Point`, {rs:type}`Area`, {rs:type}`Pair`, {rs:method}`Point::new` and {rs:method}`Point::norm`.\n";
+    let out = run_crates(json!(["tests/fixture"]), page).await;
+    let (guide, _) = &out.documents[0];
+    let urls: Vec<String> = links(&guide.children)
+        .into_iter()
+        .map(|l| l.rsplit(" -> ").next().unwrap().to_owned())
         .collect();
-    let describing: Vec<serde_json::Value> =
-        directives.iter().map(|d| json!({"directive": d})).collect();
+    assert_eq!(
+        urls,
+        [
+            "api/rs/geo.md#rs.geo.Point",
+            "api/rs/geo.md#rs.geo.Area",
+            "api/rs/geo.md#rs.geo.Pair",
+            "api/rs/geo.md#rs.geo.Point.new",
+            "api/rs/geo.md#rs.geo.Point.norm"
+        ]
+    );
+    // What the resolver is told each role takes.
+    let roles: Vec<Value> = out
+        .entries("link-roles")
+        .into_iter()
+        .map(|e| e.value)
+        .collect();
+    for (role, kinds) in [
+        ("fn", json!(["function", "method"])),
+        ("method", json!(["function", "method"])),
+        ("type", json!(["type", "struct", "enum", "union", "trait"])),
+    ] {
+        let entry = json!({"domain": "rs", "role": role, "kinds": kinds, "domains": ["rs"]});
+        assert!(roles.contains(&entry), "no {entry} in {roles:#?}");
+    }
+}
+
+/// Every kind rustdoc documents is one of the domain's constructs, so an
+/// auto directive places it and a role links it: derive and attribute
+/// macros are macros, trait aliases traits, extern types type aliases,
+/// re-exports what they re-export.
+#[tokio::test]
+async fn every_kind_has_a_construct() {
+    let found = extract(json!({"crates": ["tests/fixture", "tests/fixture-macros"]}));
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    for (path, construct) in [
+        ("geo_macros::Shape", "macro"),
+        ("geo_macros::sized", "macro"),
+        ("geo::CopyArea", "trait"),
+        ("geo::Opaque", "type-alias"),
+        ("geo::HashMap", "struct"),
+        ("geo::Circle", "struct"),
+    ] {
+        assert_eq!(
+            find(&found.items, path).construct.as_deref(),
+            Some(construct),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        sig(&found.items, "geo_macros::Shape"),
+        "#[derive(Shape)]\n// helper attributes: #[shape]"
+    );
+    let page = "```{rs:current-module} geo\n```\n\n```{rs:auto-trait} CopyArea\n```\n\n```{rs:auto-type-alias} Opaque\n```\n\n```{rs:auto-struct} HashMap\n```\n\n```{rs:auto-macro} geo_macros::Shape\n```\n\n```{rs:auto-macro} geo_macros::sized\n```\n\nSee {rs:macro}`geo_macros::Shape`, {rs:trait}`CopyArea`, {rs:type}`Opaque` and {rs:struct}`HashMap`.\n";
+    let out = run_crates(json!(["tests/fixture", "tests/fixture-macros"]), page).await;
+    let (guide, _) = &out.documents[0];
+    let all = links(&guide.children);
+    for expected in [
+        "api/rs/geo_macros.md#rs.geo_macros.Shape",
+        "api/rs/geo.md#rs.geo.CopyArea",
+        "api/rs/geo.md#rs.geo.Opaque",
+        "api/rs/geo.md#rs.geo.HashMap",
+    ] {
+        assert!(
+            all.iter().any(|l| l.ends_with(&format!(" -> {expected}"))),
+            "no {expected}: {all:?}"
+        );
+    }
+    for expected in [
+        "pub trait CopyArea = Area + Copy;",
+        "pub type Opaque;",
+        "pub use std::collections::HashMap;",
+        "#[derive(Shape)]",
+        "#[sized]",
+    ] {
+        assert!(
+            guide.descendants().any(|n| matches!(
+                n,
+                Node::CodeBlock(c) if c.value.starts_with(expected)
+            )),
+            "no {expected}"
+        );
+    }
+}
+
+#[test]
+fn declares_hooks() {
+    let plugin = plugin();
+    let setup = lsdocs_plugin_sdk::testing::setup(&plugin, InitializeParams::default());
+    let capabilities = plugin.capabilities_for(&setup);
+    let directives: Vec<String> = CONSTRUCTS
+        .iter()
+        .flat_map(|c| [format!("rs:{c}"), format!("rs:auto-{c}")])
+        .chain([
+            "rs:current-module".to_owned(),
+            "rs:currentmodule".to_owned(),
+        ])
+        .collect();
+    let describing: Vec<Value> = directives
+        .iter()
+        .filter(|d| !d.starts_with("rs:auto-"))
+        .map(|d| json!({"directive": d}))
+        .collect();
     let described = json!({"collection": {
-        "name": format!("apidoc-{domain}-described"),
-        "shape": {"record": {"path": {"list": "string"}, "kind": "any"}}
+        "name": "apidoc-rs-described",
+        "shape": {"record": {"domain": "string", "path": {"list": "string"}, "kind": "any", "construct": {"optional": "string"}}}
     }});
     let index = json!({"collection": {
-        "name": format!("apidoc-{domain}-index"),
+        "name": "apidoc-rs-index",
         "shape": {"record": {"index": "any", "items": "any"}}
     }});
     let link_targets = json!({"collection": {
@@ -446,10 +656,18 @@ fn assert_declares(
             "priority": {"optional": "integer"}
         }}
     }});
-    let mut applying = describing.clone();
-    applying.push(json!({"directive": format!("{domain}:auto")}));
-    applying.push(json!({"role": format!("{domain}:*")}));
-    applying.extend(roles.iter().map(|r| json!({"role": r})));
+    let link_roles = json!({"collection": {
+        "name": "link-roles",
+        "shape": {"record": {
+            "domain": "string",
+            "role": "string",
+            "kinds": {"list": "string"},
+            "domains": {"list": "string"}
+        }}
+    }});
+    let mut applying: Vec<Value> = directives.iter().map(|d| json!({"directive": d})).collect();
+    applying.push(json!({"role": "rs:*"}));
+    applying.extend(ROLES.iter().map(|r| json!({"role": r})));
     applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
     assert_eq!(
         serde_json::to_value(&capabilities.hooks).unwrap(),
@@ -467,7 +685,7 @@ fn assert_declares(
                 "scope": "project",
                 "stage": "generate",
                 "reads": [described],
-                "writes": [index, link_targets, {"documents": {}}]
+                "writes": [index, link_targets, link_roles, {"documents": {}}]
             },
             {
                 "id": "apply",
@@ -488,19 +706,6 @@ fn assert_declares(
             {"name": "custom:api-kind", "override": true}
         ])
     );
-    let names = |items: &serde_json::Value| -> Vec<String> {
-        items
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let mut all_directives = directives;
-    all_directives.push(format!("{domain}:auto"));
-    assert_eq!(names(&defines["directives"]), all_directives);
-    let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
-    assert_eq!(names(&defines["roles"]), prefixed);
 }
 
 #[test]

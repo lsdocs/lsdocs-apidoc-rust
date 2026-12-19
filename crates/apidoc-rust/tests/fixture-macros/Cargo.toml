@@ -1,0 +1,12 @@
+# A procedural macro crate for apidoc-rust's tests to document; not part
+# of the lsdocs workspace.
+[package]
+name = "geo-macros"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+proc-macro = true
+
+[workspace]

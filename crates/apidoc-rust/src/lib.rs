@@ -38,13 +38,22 @@
 //!   reference to it; one to another crate's item, a link to its rustdoc
 //!   pages (the standard library's, or docs.rs). Code blocks are Rust
 //!   unless they say otherwise, without their hidden (`# `) lines.
-//! - **The `rs` domain:** `rs:function`, `rs:method`, `rs:struct`,
-//!   `rs:enum`, `rs:union`, `rs:trait`, `rs:type`, `rs:const`,
-//!   `rs:static`, `rs:macro`, `rs:field`, `rs:variant`, `rs:module`,
-//!   `rs:currentmodule`, `rs:auto`; roles `rs:fn`, `rs:method`,
-//!   `rs:struct`, `rs:enum`, `rs:union`, `rs:trait`, `rs:type`,
-//!   `rs:const`, `rs:static`, `rs:macro`, `rs:field`, `rs:variant`,
-//!   `rs:mod`, `rs:obj`.
+//! - **The `rs` domain:** a describe directive (`rs:struct`) and an
+//!   auto directive (`rs:auto-struct`) for each of `module`, `struct`,
+//!   `enum`, `variant`, `union`, `trait`, `function`, `method`, `field`,
+//!   `constant`, `static`, `type-alias` and `macro`; `rs:module` with
+//!   content is the scope of that content, without it the current module
+//!   until the next. `rs:current-module` (alias `rs:currentmodule`) sets
+//!   the current module without describing it. The roles are rustdoc's
+//!   intra-doc link prefixes, taking what rustdoc's do: `rs:fn` and
+//!   `rs:method` (functions and methods), `rs:mod`, `rs:struct`,
+//!   `rs:enum`, `rs:union`, `rs:trait`, `rs:macro`, `rs:field`,
+//!   `rs:variant`, `rs:static`, `rs:type` (type aliases, structs, enums,
+//!   unions and traits), `rs:const` (constants), and `rs:obj` (anything).
+//!   Every item is one of the constructs: derive and attribute macros are
+//!   macros, trait aliases traits, extern types type aliases, and a
+//!   re-export of an item documented elsewhere is what it re-exports
+//!   (none for a primitive type).
 //!
 //! Settings: `crates` (required for generated pages), `toolchain` (default
 //! [`NIGHTLY`], one that writes the format this plugin reads; `""` runs
@@ -63,7 +72,9 @@ mod types;
 use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, Item, ItemKind};
-use lsdocs_apidoc_plugin::{Extracted, Language};
+use lsdocs_apidoc_plugin::{
+    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary,
+};
 use lsdocs_plugin_sdk::Plugin;
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use serde_json::Value;
@@ -177,47 +188,50 @@ impl Language for Rust {
         })
     }
 
-    fn objects(&self) -> Vec<(String, ItemKind)> {
-        [
-            ("function", ItemKind::Function),
-            ("method", ItemKind::Method),
-            ("struct", ItemKind::Struct),
-            ("enum", ItemKind::Enum),
-            ("union", ItemKind::Union),
-            ("trait", ItemKind::Trait),
-            ("type", ItemKind::TypeAlias),
-            ("const", ItemKind::Constant),
-            ("static", ItemKind::Variable),
-            ("macro", ItemKind::Macro),
-            ("field", ItemKind::Field),
-            ("variant", ItemKind::Variant),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
-    }
-
-    fn roles(&self) -> Vec<(String, Vec<ItemKind>)> {
+    fn vocabulary(&self) -> Vocabulary {
         use ItemKind::*;
-        [
-            ("fn", vec![Function, Method]),
-            ("method", vec![Method, Function]),
-            ("struct", vec![Struct]),
-            ("enum", vec![Enum]),
-            ("union", vec![Union]),
-            ("trait", vec![Trait]),
-            ("type", vec![TypeAlias, Struct, Enum, Union, Trait]),
-            ("const", vec![Constant]),
-            ("static", vec![Variable]),
-            ("macro", vec![Macro]),
-            ("field", vec![Field]),
-            ("variant", vec![Variant]),
-            ("mod", vec![Module]),
-            ("obj", vec![]),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
+        // Object types are the construct names (Sphinx has no Rust
+        // domain), but for `type`, after the keyword.
+        Vocabulary {
+            constructs: vec![
+                Construct::new("module", Module, "module").scope(ScopeKind::Names),
+                Construct::new("struct", Struct, "struct"),
+                Construct::new("enum", Enum, "enum"),
+                Construct::new("variant", Variant, "variant"),
+                Construct::new("union", Union, "union"),
+                Construct::new("trait", Trait, "trait"),
+                Construct::new("function", Function, "function"),
+                Construct::new("method", Method, "method"),
+                Construct::new("field", Field, "field"),
+                Construct::new("constant", Constant, "constant"),
+                Construct::new("static", Variable, "static"),
+                Construct::new("type-alias", TypeAlias, "type"),
+                Construct::new("macro", Macro, "macro"),
+            ],
+            scope_directive: Some("current-module".into()),
+            // rustdoc's intra-doc link prefixes.
+            roles: vec![
+                RoleDecl::new("fn", &["function", "method"]),
+                // `method@` is `fn@`: associated functions without `self`
+                // are functions.
+                RoleDecl::new("method", &["function", "method"]),
+                RoleDecl::new("mod", &["module"]),
+                RoleDecl::new("struct", &["struct"]),
+                RoleDecl::new("enum", &["enum"]),
+                RoleDecl::new("union", &["union"]),
+                RoleDecl::new("trait", &["trait"]),
+                RoleDecl::new("macro", &["macro"]),
+                RoleDecl::new("field", &["field"]),
+                RoleDecl::new("variant", &["variant"]),
+                RoleDecl::new("static", &["static"]),
+                // `type@`: anything in the type namespace.
+                RoleDecl::new("type", &["type", "struct", "enum", "union", "trait"]),
+                RoleDecl::new("const", &["constant"]),
+                RoleDecl::new("obj", &[]),
+            ],
+            aliases: vec![Alias::directive("currentmodule", "current-module")],
+            ..Vocabulary::default()
+        }
     }
 }
 
