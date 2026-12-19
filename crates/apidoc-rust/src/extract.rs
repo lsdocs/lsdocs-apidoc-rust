@@ -614,6 +614,7 @@ impl Walker<'_> {
             }
             ItemEnum::Static(s) => {
                 let mut item = Item::new(ItemKind::Variable, full.clone());
+                item.construct = Some("static".into());
                 item.ty = Some(types::ty(&s.type_));
                 let value = cut(&s.expr);
                 let value = if value.is_empty() {
