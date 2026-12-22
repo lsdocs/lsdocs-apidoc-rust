@@ -39,9 +39,16 @@ nightly-2026-11-14 --profile minimal`), or the `toolchain` setting's.
 ## Known limitations
 
 - Problems lsdocs finds in doc comments point into the source file only
-  for `///` and `//!` comments the extractor passes on unchanged: docs
-  with intra-doc links it rewrote, hidden `#` example lines, or from
-  `#[doc = ...]` attributes are reported without a place.
+  for `///` and `//!` comments: docs from `#[doc = ...]` attributes, and
+  of crates named by a `Cargo.toml` or a JSON file (whose items take their
+  entry's path for the doc comment syntax), are reported without a place.
+- A crate entry naming a `package` shares its path with the other entries
+  of its workspace: the longest entry path holding a file sets its doc
+  comment syntax, the first listed on a tie.
+- A re-export's note names what it re-exports as text, without a link to
+  it.
+- Progress counts the crates documented; cargo reports no total for the
+  units it builds, so there is no percentage within a crate.
 - Types in signatures are text, not links to their items (rustdoc's
   JSON has the ids to link them).
 - Links to unpublished crates go to docs.rs pages that do not exist
