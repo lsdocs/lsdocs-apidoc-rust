@@ -7,14 +7,19 @@
 //! crate, or another crate) are items of their own that link to them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
-use lsdocs_apidoc::{Item, ItemKind, Location, Param, ParamKind, Signature, Visibility};
+use lsdocs_apidoc::{
+    DocNode, Item, ItemKind, Location, Param, ParamKind, RecordedNode, Signature, Visibility,
+    docs_map_of_lines,
+};
 use rustdoc_types::{
     Crate, Id, Impl, ItemEnum, ItemKind as RdKind, StructKind, Type, VariantKind,
     Visibility as RdVisibility,
 };
 
 use crate::docs::{self, Target};
+use crate::lines::Sources;
 use crate::types;
 
 /// Values longer than this are cut (`...`).
@@ -34,8 +39,10 @@ pub(crate) struct Extracted {
     /// The rustdoc id of each documented item, by path.
     ids: HashMap<Vec<String>, Id>,
     /// Text added to items' doc comments (trait implementations,
-    /// implementors, re-exports, deprecation), by path.
+    /// implementors, deprecation), by path.
     added: HashMap<Vec<String>, String>,
+    /// The re-export notes of items, by path.
+    notes: HashMap<Vec<String>, String>,
 }
 
 /// The crate's items.
@@ -46,6 +53,7 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
         documented: HashMap::new(),
         ids: HashMap::new(),
         added: HashMap::new(),
+        notes: HashMap::new(),
         files: BTreeMap::new(),
         inlining: Vec::new(),
     };
@@ -57,27 +65,38 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
         documented: walker.documented,
         ids: walker.ids,
         added: walker.added,
+        notes: walker.notes,
     })
 }
 
 /// Rewrites the doc comments of every crate's items, now that it is known
-/// where each item is documented: intra-doc links become references to
-/// items documented in any of the crates, or links to rustdoc pages.
-pub(crate) fn finish(crates: Vec<(Crate, Extracted)>) -> Vec<Item> {
+/// where each item is documented: rustdoc's own constructs become nodes
+/// behind placeholders (intra-doc links to items documented in any of the
+/// crates are roles, others links to rustdoc pages; code blocks lose their
+/// hidden lines), and the docs map follows. `root` is the project
+/// directory, which the items' files are relative to.
+pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> {
     let names: HashSet<&str> = crates
         .iter()
         .filter_map(|(_, e)| e.root.path.first().map(String::as_str))
         .collect();
+    let mut sources = Sources::new(root);
     let mut out = Vec::new();
     for (krate, extracted) in &crates {
         let mut root = extracted.root.clone();
-        rewrite(&mut root, krate, extracted, &names);
+        rewrite(&mut root, krate, extracted, &names, &mut sources);
         out.push(root);
     }
     out
 }
 
-fn rewrite(item: &mut Item, krate: &Crate, extracted: &Extracted, names: &HashSet<&str>) {
+fn rewrite(
+    item: &mut Item,
+    krate: &Crate,
+    extracted: &Extracted,
+    names: &HashSet<&str>,
+    sources: &mut Sources,
+) {
     let links = extracted
         .ids
         .get(&item.path)
@@ -87,13 +106,36 @@ fn rewrite(item: &mut Item, krate: &Crate, extracted: &Extracted, names: &HashSe
         let id = links?.get(dest)?;
         Some(target(krate, extracted, names, id))
     };
-    let mut text = item
-        .docs
-        .as_deref()
-        .map(|d| docs::clean(d, &resolve))
-        .unwrap_or_default();
+    let original = item.docs.take();
+    let line_starts = match (&original, &item.location) {
+        (Some(docs), Some(location)) => sources.docs_lines(location, docs),
+        _ => Vec::new(),
+    };
+    let mut nodes: Vec<RecordedNode> = Vec::new();
+    let mut text = String::new();
+    let mut map = Vec::new();
+    if let Some(original) = &original {
+        let cleaned = docs::clean(original, &mut nodes, &resolve);
+        if !line_starts.is_empty() {
+            map = docs::through(
+                &cleaned.segments,
+                &docs_map_of_lines(original, &line_starts),
+            );
+        }
+        text = cleaned.text;
+    }
+    if let Some(note) = extracted.notes.get(&item.path) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&docs::note(
+            &mut nodes,
+            DocNode::Paragraph { text: note.clone() },
+            note,
+        ));
+    }
     if let Some(added) = extracted.added.get(&item.path) {
-        let added = docs::clean(added, &|dest| {
+        let added = docs::clean(added, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {
                 Ok(n) => target(krate, extracted, names, &Id(n)),
                 Err(_) => Target::Text,
@@ -102,11 +144,17 @@ fn rewrite(item: &mut Item, krate: &Crate, extracted: &Extracted, names: &HashSe
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&added);
+        text.push_str(&added.text);
     }
-    item.docs = (!text.trim().is_empty()).then_some(text);
+    if text.trim().is_empty() {
+        item.docs = None;
+    } else {
+        item.docs = Some(text);
+        item.docs_map = map;
+        item.docs_nodes = nodes;
+    }
     for member in &mut item.members {
-        rewrite(member, krate, extracted, names);
+        rewrite(member, krate, extracted, names, sources);
     }
 }
 
@@ -193,6 +241,7 @@ struct Walker<'a> {
     documented: HashMap<Id, Vec<String>>,
     ids: HashMap<Vec<String>, Id>,
     added: HashMap<Vec<String>, String>,
+    notes: HashMap<Vec<String>, String>,
     files: BTreeMap<String, ()>,
     /// Modules being inlined (glob re-exports), against cycles.
     inlining: Vec<Id>,
@@ -303,10 +352,12 @@ impl Walker<'_> {
                 .get(&target)
                 .cloned()
                 .or_else(|| self.krate.paths.get(&target).map(|s| s.path.clone()));
-            self.added.insert(
-                full.clone(),
-                format!("Re-export of [`{}`]({}).", u.source, target.0),
-            );
+            let shown = item
+                .reexport_of
+                .as_ref()
+                .map_or_else(|| u.source.clone(), |path| path.join("::"));
+            self.notes
+                .insert(full.clone(), format!("Re-export of {shown}."));
         }
         self.ids.insert(full, *id);
         vec![item]

@@ -1,32 +1,41 @@
-//! Where doc comment lines are in the source: [`Item::docs_lines`].
+//! Where doc comment lines are in the source: what `Item::docs_map` is
+//! built from.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use lsdocs_apidoc::Item;
+use lsdocs_apidoc::Location;
 
-/// Sets `docs_lines` on `items` and their members, reading their files
-/// (relative to `root`) once each.
-pub(crate) fn set(items: &mut [Item], root: &Path) {
-    let mut files: HashMap<String, Option<String>> = HashMap::new();
-    for item in items {
-        visit(item, root, &mut files);
-    }
+/// The source files doc comments are read from (relative to the project
+/// directory), read once each.
+pub(crate) struct Sources<'r> {
+    root: &'r Path,
+    files: HashMap<String, Option<String>>,
 }
 
-fn visit(item: &mut Item, root: &Path, files: &mut HashMap<String, Option<String>>) {
-    if let (Some(docs), Some(location)) = (&item.docs, &item.location)
-        && let Some(line) = location.line
-    {
-        let source = files
-            .entry(location.file.clone())
-            .or_insert_with(|| std::fs::read_to_string(root.join(&location.file)).ok());
-        if let Some(source) = source {
-            item.docs_lines = docs_lines(source, line, docs);
+impl<'r> Sources<'r> {
+    pub(crate) fn new(root: &'r Path) -> Self {
+        Self {
+            root,
+            files: HashMap::new(),
         }
     }
-    for member in &mut item.members {
-        visit(member, root, files);
+
+    /// Where each line of `docs` starts in the file of `location`; empty if
+    /// the file cannot be read or `docs` is not the comment's lines.
+    pub(crate) fn docs_lines(&mut self, location: &Location, docs: &str) -> Vec<u32> {
+        let Some(line) = location.line else {
+            return Vec::new();
+        };
+        let root = self.root;
+        let source = self
+            .files
+            .entry(location.file.clone())
+            .or_insert_with(|| std::fs::read_to_string(root.join(&location.file)).ok());
+        source
+            .as_deref()
+            .map(|source| docs_lines(source, line, docs))
+            .unwrap_or_default()
     }
 }
 

@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-use lsdocs_apidoc::{Item, ItemKind};
-use lsdocs_apidoc_plugin::{Extracted, Language};
+use lsdocs_apidoc::{DocNode, Item, ItemKind, placeholder};
+use lsdocs_apidoc_plugin::{Extracted, Language, Run};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run};
@@ -34,7 +34,8 @@ fn with_target(mut options: Value) -> Value {
 }
 
 fn extract(options: Value) -> Extracted {
-    Rust.extract(&with_target(options), &root()).unwrap()
+    Rust.extract(&with_target(options), &root(), &Run::detached())
+        .unwrap()
 }
 
 fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
@@ -97,8 +98,14 @@ fn extracts_a_crate() {
     // Intra-doc links: to items here, and to the standard library.
     assert_eq!(
         docs(items, "geo"),
-        "Geometry, for testing.\n\nSee {rs:obj}`Point <geo::Point>`, {rs:obj}`the shapes <geo::shapes>` and [`Vec`](https://doc.rust-lang.org/stable/alloc/vec/struct.Vec.html)."
+        format!(
+            "Geometry, for testing.\n\nSee {}, {} and {}.",
+            placeholder(0),
+            placeholder(1),
+            placeholder(2)
+        )
     );
+    assert_eq!(find(items, "geo").docs_nodes.len(), 3);
     // Items of private modules are documented where re-exported, under
     // that name; re-exports of items documented elsewhere link to them.
     assert_eq!(sig(items, "geo::Revealed"), "pub struct Revealed(pub u8);");
@@ -109,10 +116,7 @@ fn extracts_a_crate() {
         circle.reexport_of.as_deref(),
         Some(&["geo".to_owned(), "shapes".to_owned(), "Circle".to_owned()][..])
     );
-    assert_eq!(
-        docs(items, "geo::Circle"),
-        "Re-export of {rs:obj}`shapes::Circle <geo::shapes::Circle>`."
-    );
+    assert_eq!(docs(items, "geo::Circle"), placeholder(0));
     assert_eq!(
         sig(items, "geo::HashMap"),
         "pub use std::collections::HashMap;"
@@ -144,17 +148,38 @@ fn extracts_a_crate() {
             "Display"
         ]
     );
-    // Hidden doctest lines go; code blocks say they are Rust.
+    // Hidden doctest lines go; code blocks say they are Rust. The trait
+    // implementations are links to rustdoc's pages.
+    let point = find(items, "geo::Point");
     assert!(
-        docs(items, "geo::Point").starts_with(
-            "A point.\n\n# Examples\n\n```rust\nlet p = Point::new(1.0, 2.0);\nassert_eq!(p.x, 1.0);\n```\n\n# Trait implementations\n\n- [`Debug`](https://doc.rust-lang.org/stable/core/fmt/trait.Debug.html)\n"
-        ),
+        point.docs.as_deref().unwrap().starts_with(&format!(
+            "A point.\n\n# Examples\n\n{}\n\n# Trait implementations\n\n- {}\n",
+            placeholder(0),
+            placeholder(1)
+        )),
         "{}",
         docs(items, "geo::Point")
     );
     assert_eq!(
-        docs(items, "geo::Point::norm"),
-        "How far from {rs:obj}`Point::ORIGIN <geo::Point::ORIGIN>`."
+        point.docs_nodes[1].node,
+        DocNode::Link {
+            url: "https://doc.rust-lang.org/stable/core/fmt/trait.Debug.html".into(),
+            title: Some("Debug".into())
+        }
+    );
+    let norm = find(items, "geo::Point::norm");
+    assert_eq!(
+        norm.docs.as_deref().unwrap(),
+        format!("How far from {}.", placeholder(0))
+    );
+    assert_eq!(
+        norm.docs_nodes[0].node,
+        DocNode::Role {
+            domain: "rs".into(),
+            role: "obj".into(),
+            target: "geo::Point::ORIGIN".into(),
+            title: Some("Point::ORIGIN".into())
+        }
     );
     // Traits: their items, required or provided, and implementors.
     assert_eq!(sig(items, "geo::Area"), "pub trait Area: Debug");
@@ -172,9 +197,31 @@ fn extracts_a_crate() {
             "fn double(&self) -> f64 { ... }"
         ]
     );
-    assert!(docs(items, "geo::Area").ends_with(
-        "# Implementors\n\n- {rs:obj}`Circle <geo::shapes::Circle>`\n- {rs:obj}`Square <geo::shapes::Square>`"
-    ));
+    let area_item = find(items, "geo::Area");
+    let implementors: Vec<DocNode> = area_item
+        .docs_nodes
+        .iter()
+        .map(|n| n.node.clone())
+        .collect();
+    let role = |target: &str, title: &str| DocNode::Role {
+        domain: "rs".into(),
+        role: "obj".into(),
+        target: target.into(),
+        title: Some(title.into()),
+    };
+    assert!(
+        implementors.ends_with(&[
+            role("geo::shapes::Circle", "Circle"),
+            role("geo::shapes::Square", "Square")
+        ]),
+        "{implementors:?}"
+    );
+    let at = implementors.len();
+    assert!(docs(items, "geo::Area").ends_with(&format!(
+        "# Implementors\n\n- {}\n- {}",
+        placeholder(at - 2),
+        placeholder(at - 1)
+    )));
     assert_eq!(
         sig(items, "geo::shapes::Square"),
         "pub struct Square(pub f64);"
@@ -247,44 +294,33 @@ fn reads_json_files_and_checks_their_format() {
             .message
             .starts_with("no package `nope`")
     );
-    assert!(Rust.extract(&json!({}), &root()).is_err());
+    assert!(Rust.extract(&json!({}), &root(), &Run::detached()).is_err());
 }
 
 #[tokio::test]
 async fn documents_a_crate_with_references() {
-    let page = "```{rs:current-module} geo\n```\n\nSee {rs:struct}`Point`, {rs:fn}`~geo::Point::norm` and {rs:trait}`shapes::Circle`.\n\n```{rs:auto-function} total\n```\n";
+    // No page is generated: the page places the modules.
+    let page = "```{rs:current-module} geo\n```\n\nSee {rs:struct}`Point`, {rs:fn}`~geo::Point::norm` and {rs:trait}`shapes::Circle`.\n\n```{rs:auto-module} geo\n```\n\n```{rs:auto-module} geo::shapes\n```\n";
     let out = run_page(page).await;
     let sources: Vec<&str> = out.iter().map(|(d, _)| d.source.as_str()).collect();
-    assert_eq!(
-        sources,
-        [
-            "guide.md",
-            "api/rs/index.md",
-            "api/rs/geo.md",
-            "api/rs/geo.shapes.md"
-        ]
-    );
-    let (guide, _) = &out[0];
+    assert_eq!(sources, ["guide.md"]);
+    let (geo, _) = &out[0];
+    let all = links(&geo.children);
     // `rs:trait` does not take a struct: shown, not linked.
     assert_eq!(
-        links(&guide.children),
-        [
-            "Point -> api/rs/geo.md#rs.geo.Point",
-            "norm() -> api/rs/geo.md#rs.geo.Point.norm"
-        ]
+        &all[..2],
+        ["Point -> #rs.geo.Point", "norm() -> #rs.geo.Point.norm"]
     );
-    assert!(guide.descendants().any(|n| matches!(
+    assert!(geo.descendants().any(|n| matches!(
         n,
         Node::CodeBlock(c) if c.value.starts_with("pub fn total<'a, I, A>")
     )));
-    let (geo, _) = &out[2];
-    let all = links(&geo.children);
     for expected in [
         "Point -> #rs.geo.Point",
-        "the shapes -> geo.shapes.md#rs.geo.shapes",
+        "the shapes -> #rs.geo.shapes",
         "Vec -> https://doc.rust-lang.org/stable/alloc/vec/struct.Vec.html",
         "Point::ORIGIN -> #rs.geo.Point.ORIGIN",
-        "Circle -> geo.shapes.md#rs.geo.shapes.Circle",
+        "Circle -> #rs.geo.shapes.Circle",
     ] {
         assert!(all.contains(&expected.to_owned()), "no {expected}: {all:?}");
     }
@@ -320,14 +356,14 @@ async fn documents_a_crate_with_references() {
             .any(|n| matches!(n, Node::Admonition(a) if a.kind == "deprecated"))
     );
     // Parameters from `# Arguments`.
-    let new = find_section(geo, "rs.geo.Point.new");
+    let new = geo
+        .descendants()
+        .find(|n| {
+            matches!(n, Node::Custom(c) if c.kind == "api-item"
+                && matches!(c.children.first(), Some(Node::ObjectTarget(t)) if t.id == "rs.geo.Point.new"))
+        })
+        .unwrap();
     assert!(plain_text(std::slice::from_ref(new)).contains("Parameters"));
-}
-
-fn find_section<'a>(doc: &'a lsdocs_plugin_sdk::doctree::Document, id: &str) -> &'a Node {
-    doc.descendants()
-        .find(|n| matches!(n, Node::Section(s) if s.id.as_deref() == Some(id)))
-        .unwrap_or_else(|| panic!("no section {id}"))
 }
 
 #[test]
@@ -443,16 +479,12 @@ async fn static_is_its_own_construct() {
         find(&found.items, "geo::COUNT").construct.as_deref(),
         Some("static")
     );
-    let page = "```{rs:currentmodule} geo\n```\n\nSee {rs:static}`COUNT` and {rs:const}`COUNT`.\n";
+    let page = "```{rs:currentmodule} geo\n```\n\nSee {rs:static}`COUNT` and {rs:const}`COUNT`.\n\n```{rs:auto-static} COUNT\n```\n";
     let out = run_page(page).await;
     let (guide, _) = &out[0];
     // `rs:const` takes constants only: shown, not linked.
-    assert_eq!(
-        links(&guide.children),
-        ["COUNT -> api/rs/geo.md#rs.geo.COUNT"]
-    );
-    let (geo, _) = &out[2];
-    let kind = geo
+    assert_eq!(links(&guide.children), ["COUNT -> #rs.geo.COUNT"]);
+    let kind = guide
         .descendants()
         .find_map(|n| match n {
             Node::ObjectTarget(t) if t.id == "rs.geo.COUNT" => Some(t.kind.clone()),
@@ -528,7 +560,7 @@ async fn run_crates(crates: Value, page: &str) -> lsdocs_plugin_sdk::testing::Te
 /// `self` included.
 #[tokio::test]
 async fn roles_follow_rustdoc() {
-    let page = "```{rs:current-module} geo\n```\n\nSee {rs:type}`Point`, {rs:type}`Area`, {rs:type}`Pair`, {rs:method}`Point::new` and {rs:method}`Point::norm`.\n";
+    let page = "```{rs:current-module} geo\n```\n\nSee {rs:type}`Point`, {rs:type}`Area`, {rs:type}`Pair`, {rs:method}`Point::new` and {rs:method}`Point::norm`.\n\n```{rs:auto-module} geo\n```\n";
     let out = run_crates(json!(["tests/fixture"]), page).await;
     let (guide, _) = &out.documents[0];
     let urls: Vec<String> = links(&guide.children)
@@ -536,13 +568,13 @@ async fn roles_follow_rustdoc() {
         .map(|l| l.rsplit(" -> ").next().unwrap().to_owned())
         .collect();
     assert_eq!(
-        urls,
+        urls[..5],
         [
-            "api/rs/geo.md#rs.geo.Point",
-            "api/rs/geo.md#rs.geo.Area",
-            "api/rs/geo.md#rs.geo.Pair",
-            "api/rs/geo.md#rs.geo.Point.new",
-            "api/rs/geo.md#rs.geo.Point.norm"
+            "#rs.geo.Point",
+            "#rs.geo.Area",
+            "#rs.geo.Pair",
+            "#rs.geo.Point.new",
+            "#rs.geo.Point.norm"
         ]
     );
     // What the resolver is told each role takes.
@@ -592,10 +624,10 @@ async fn every_kind_has_a_construct() {
     let (guide, _) = &out.documents[0];
     let all = links(&guide.children);
     for expected in [
-        "api/rs/geo_macros.md#rs.geo_macros.Shape",
-        "api/rs/geo.md#rs.geo.CopyArea",
-        "api/rs/geo.md#rs.geo.Opaque",
-        "api/rs/geo.md#rs.geo.HashMap",
+        "#rs.geo_macros.Shape",
+        "#rs.geo.CopyArea",
+        "#rs.geo.Opaque",
+        "#rs.geo.HashMap",
     ] {
         assert!(
             all.iter().any(|l| l.ends_with(&format!(" -> {expected}"))),
@@ -632,18 +664,32 @@ fn declares_hooks() {
             "rs:currentmodule".to_owned(),
         ])
         .collect();
-    let describing: Vec<Value> = directives
-        .iter()
-        .filter(|d| !d.starts_with("rs:auto-"))
-        .map(|d| json!({"directive": d}))
-        .collect();
+    // `collect` reads the auto directives too, to record their placements.
+    let describing: Vec<Value> = directives.iter().map(|d| json!({"directive": d})).collect();
     let described = json!({"collection": {
         "name": "apidoc-rs-described",
         "shape": {"record": {"domain": "string", "path": {"list": "string"}, "kind": "any", "construct": {"optional": "string"}}}
     }});
+    let placed = json!({"collection": {
+        "name": "apidoc-rs-placed",
+        "shape": {"record": {
+            "domain": "string",
+            "name": "string",
+            "construct": "string",
+            "scope": {"list": "string"},
+            "members": "boolean",
+            "span": "any"
+        }}
+    }});
     let index = json!({"collection": {
         "name": "apidoc-rs-index",
-        "shape": {"record": {"index": "any", "items": "any"}}
+        "shape": {"record": {
+            "index": "any",
+            "extracted": "any",
+            "items": "any",
+            "syntax": "any",
+            "parsed": "any"
+        }}
     }});
     let link_targets = json!({"collection": {
         "name": "link-targets",
@@ -678,14 +724,14 @@ fn declares_hooks() {
                 "stage": "generate",
                 "priority": 300,
                 "reads": describing,
-                "writes": [described]
+                "writes": [described, placed]
             },
             {
                 "id": "generate",
                 "scope": "project",
                 "stage": "generate",
-                "reads": [described],
-                "writes": [index, link_targets, link_roles, {"documents": {}}]
+                "reads": [described, placed],
+                "writes": [index, link_targets, link_roles]
             },
             {
                 "id": "apply",
@@ -701,38 +747,282 @@ fn declares_hooks() {
     let defines = serde_json::to_value(&capabilities.defines).unwrap();
     assert_eq!(
         defines["nodes"],
-        json!([
-            {"name": "custom:api-item", "override": true},
-            {"name": "custom:api-kind", "override": true}
-        ])
+        json!([{"name": "custom:api-item", "override": true}])
     );
 }
 
+/// Rustdoc's spans place doc comments: the equal-length pairs of the
+/// docs map are the docs text, and a placeholder's pair is the construct
+/// it stands for. (Docs rustdoc did not take from `///` and `//!` lines
+/// are not mapped.)
 #[test]
-/// Rustdoc's spans place doc comments: mapped lines are the docs text.
-/// (Docs with rewritten links or hidden example lines are not mapped.)
-fn rustdoc_items_get_docs_lines() {
+fn rustdoc_items_get_docs_maps() {
     let found = extract(json!({"crates": ["tests/fixture"]}));
     let mut mapped = 0;
     let mut documented = 0;
+    let mut constructs = 0;
     for item in found.items.iter().flat_map(Item::walk) {
         let Some(docs) = &item.docs else { continue };
         documented += 1;
-        if item.docs_lines.is_empty() {
+        if item.docs_map.is_empty() {
             continue;
         }
         mapped += 1;
         let file = item.location.as_ref().unwrap().file.clone();
         let source = std::fs::read_to_string(root().join(file)).unwrap();
-        for (line, &at) in docs.lines().zip(&item.docs_lines) {
-            let at = at as usize;
-            assert_eq!(
-                &source[at..at + line.len()],
-                line,
-                "{}",
-                item.qualified("::")
-            );
+        for pair in &item.docs_map {
+            let text = &docs[pair.text[0] as usize..pair.text[1] as usize];
+            let from = &source[pair.source[0] as usize..pair.source[1] as usize];
+            if !text.starts_with('\u{E000}') {
+                assert_eq!(from, text, "{}", item.qualified("::"));
+            } else {
+                constructs += 1;
+                let index: usize = text
+                    .trim_start_matches('\u{E000}')
+                    .trim_end_matches('\u{E001}')
+                    .parse()
+                    .unwrap();
+                assert_eq!(
+                    docs.find(&placeholder(index)).map(|_| ()),
+                    Some(()),
+                    "{}",
+                    item.qualified("::")
+                );
+                if matches!(item.docs_nodes[index].node, DocNode::Role { .. }) {
+                    assert_eq!(from, item.docs_nodes[index].original);
+                }
+            }
         }
     }
     assert!(mapped * 2 > documented, "{mapped}/{documented}");
+    assert!(constructs > 0);
+}
+
+#[test]
+fn intra_doc_link_becomes_a_role_node() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let geo = find(&found.items, "geo");
+    assert_eq!(
+        geo.docs.as_deref(),
+        Some(
+            format!(
+                "Geometry, for testing.\n\nSee {}, {} and {}.",
+                placeholder(0),
+                placeholder(1),
+                placeholder(2)
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        geo.docs_nodes[0].node,
+        DocNode::Role {
+            domain: "rs".into(),
+            role: "obj".into(),
+            target: "geo::Point".into(),
+            title: Some("Point".into())
+        }
+    );
+    assert_eq!(geo.docs_nodes[0].original, "[`Point`]");
+    // Another crate's item is a link to its rustdoc page.
+    assert_eq!(
+        geo.docs_nodes[2].node,
+        DocNode::Link {
+            url: "https://doc.rust-lang.org/stable/alloc/vec/struct.Vec.html".into(),
+            title: Some("Vec".into())
+        }
+    );
+    // The placeholder's span covers the link as written in the source.
+    let source = std::fs::read_to_string(root().join("tests/fixture/src/lib.rs")).unwrap();
+    let at = geo.docs.as_deref().unwrap().find(&placeholder(0)).unwrap() as u32;
+    let pair = geo.docs_map.iter().find(|p| p.text[0] == at).unwrap();
+    assert_eq!(
+        &source[pair.source[0] as usize..pair.source[1] as usize],
+        "[`Point`]"
+    );
+}
+
+#[test]
+fn fenced_code_becomes_a_code_block_without_hidden_lines() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let point = find(&found.items, "geo::Point");
+    // The block is the first node; the trait implementations follow.
+    assert!(
+        point
+            .docs
+            .as_deref()
+            .unwrap()
+            .starts_with(&format!("A point.\n\n# Examples\n\n{}\n\n", placeholder(0)))
+    );
+    assert_eq!(
+        point.docs_nodes[0].node,
+        DocNode::CodeBlock {
+            language: Some("rust".into()),
+            code: "let p = Point::new(1.0, 2.0);\nassert_eq!(p.x, 1.0);".into()
+        }
+    );
+    assert!(
+        point.docs_nodes[0]
+            .original
+            .starts_with("```\n# use geo::Point;")
+    );
+}
+
+#[test]
+fn reexport_note_is_a_paragraph_node() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let circle = find(&found.items, "geo::Circle");
+    assert_eq!(circle.docs.as_deref(), Some(placeholder(0).as_str()));
+    assert_eq!(
+        circle.docs_nodes[0].node,
+        DocNode::Paragraph {
+            text: "Re-export of geo::shapes::Circle.".into()
+        }
+    );
+}
+
+#[test]
+fn crates_entries_take_the_syntax_keys() {
+    assert_eq!(Rust.entries_option(), "crates");
+    let found = extract(json!({"crates": [
+        {"path": "tests/fixture", "doc_format": "rst", "doc_style": "sphinx"}
+    ]}));
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    assert_eq!(found.items[0].qualified("::"), "geo");
+}
+
+#[test]
+fn path_only_entry_is_an_override() {
+    // `tests/fixture/src` has no Cargo.toml and lies inside a crate: it
+    // documents nothing, it sets syntax for the files under it.
+    let found = extract(json!({"crates": [
+        "tests/fixture",
+        {"path": "tests/fixture/src", "doc_style": "plain"}
+    ]}));
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    assert_eq!(found.items.len(), 1);
+    // Outside any crate it is still a missing crate.
+    let found = extract(json!({"crates": [{"path": "tests/nowhere", "doc_style": "plain"}]}));
+    assert_eq!(found.diagnostics.len(), 1);
+}
+
+#[test]
+fn items_no_entry_holds_take_their_crate_entrys_path() {
+    // A crate named by its manifest holds none of its sources as an entry
+    // path, so its items resolve as the entry does.
+    let found = extract(json!({"crates": ["tests/fixture/Cargo.toml"]}));
+    let point = find(&found.items, "geo::Point");
+    assert_eq!(
+        point.location.as_ref().unwrap().file,
+        "tests/fixture/Cargo.toml"
+    );
+    assert!(point.docs_map.is_empty());
+    // A directory entry holds its sources: locations stay.
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    assert_eq!(
+        find(&found.items, "geo::Point")
+            .location
+            .as_ref()
+            .unwrap()
+            .file,
+        "tests/fixture/src/lib.rs"
+    );
+}
+
+/// A crate in `dir` named `name`, with its own workspace.
+fn write_crate(dir: &std::path::Path, name: &str, extra: &str) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n{extra}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.rs"), format!("//! The {name} crate.\n")).unwrap();
+}
+
+#[test]
+fn a_crate_inside_another_crates_directory_stays_a_crate() {
+    let ws = std::env::temp_dir().join(format!("lsdocs-apidoc-rust-nested-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    write_crate(&ws, "other", "");
+    write_crate(&ws.join("crates/my-crate"), "my-crate", "");
+    std::fs::create_dir_all(ws.join("site")).unwrap();
+    let options = with_target(json!({
+        "crates": ["../crates/my-crate", {"path": "..", "package": "other"}]
+    }));
+    let found = Rust
+        .extract(&options, &ws.join("site"), &Run::detached())
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    let names: Vec<String> = found.items.iter().map(|i| i.qualified("::")).collect();
+    assert_eq!(names, ["my_crate", "other"]);
+}
+
+#[test]
+fn cache_key_names_the_nightly() {
+    let key = Rust.cache_key();
+    assert!(key.starts_with(crate::NIGHTLY), "{key}");
+    // The toolchain's own version follows.
+    assert!(key.contains("rustc"), "{key}");
+}
+
+/// Whether process `pid` is running.
+fn running(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    } else {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+#[test]
+fn cancel_kills_cargo() {
+    // A crate whose build script sleeps: cargo is running its child when
+    // the run is cancelled.
+    let dir =
+        std::env::temp_dir().join(format!("lsdocs-apidoc-rust-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write_crate(&dir, "slow", "");
+    std::fs::write(
+        dir.join("build.rs"),
+        "fn main() {\n    let at = std::path::Path::new(&std::env::var(\"CARGO_MANIFEST_DIR\").unwrap()).join(\"pid\");\n    std::fs::write(at, std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(120));\n}\n",
+    )
+    .unwrap();
+    let pid_file = dir.join("pid");
+    let started = std::time::Instant::now();
+    let error = crate::cargo::document(
+        &crate::cargo::CrateEntry {
+            path: ".".into(),
+            ..Default::default()
+        },
+        &dir,
+        &crate::cargo::Settings {
+            toolchain: crate::NIGHTLY.into(),
+            target_dir: Some(PathBuf::from(target_dir()).join("cancel")),
+            private: false,
+        },
+        &|_, _| {},
+        &|| pid_file.exists(),
+    )
+    .err()
+    .unwrap();
+    assert!(started.elapsed().as_secs() < 100, "{error}");
+    assert!(error.contains("cancelled"), "{error}");
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let alive = running(pid);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!alive, "the build script (pid {pid}) is still running");
 }

@@ -7,8 +7,9 @@
 //! Types, paths and re-exports are rustdoc's, so they are exact; building
 //! the crate's documentation runs its build scripts and procedural macros,
 //! as `cargo doc` does. Documents the crates with the API framework
-//! (`lsdocs-apidoc-plugin`): a page per module under `api/rs`, the `rs`
-//! domain's directives and roles, references between them.
+//! (`lsdocs-apidoc-plugin`): it extracts and indexes the items, and serves
+//! them to the `rs` domain's directives and roles. No page is generated:
+//! pages place items with the auto directives.
 //!
 //! ```toml
 //! [[plugins]]
@@ -22,22 +23,32 @@
 //! crates = ["../crates/my-crate", { path = "..", package = "other", features = ["x"] }]
 //! ```
 //!
-//! - **Crates** (relative to the site directory): a crate's directory or
-//!   `Cargo.toml`, or a JSON file rustdoc wrote; `{ path, package,
+//! - **Crates** (relative to the project directory): a crate's directory
+//!   or `Cargo.toml`, or a JSON file rustdoc wrote; `{ path, package,
 //!   features, all_features, no_default_features }` picks a package of a
-//!   workspace and its features.
+//!   workspace and its features. An entry naming a package is a crate,
+//!   even inside another crate's directory.
+//! - **Doc comment syntax:** an entry may set `doc_format` and
+//!   `doc_style` for the doc comments in the files under its path. An
+//!   entry with only a `path` (and these), in a directory with no
+//!   `Cargo.toml` inside a crate's directory, documents nothing: it only
+//!   sets them for the files under it. Doc comments in files no entry
+//!   path holds (a JSON file's, or code included from `OUT_DIR`) take
+//!   their crate entry's values.
 //! - **What is documented:** what rustdoc documents: the public items of
 //!   public modules, and items re-exported from private ones (where they
 //!   are re-exported, under that name). Re-exports of items documented
 //!   elsewhere link to them. Structs, enums and unions list their fields
 //!   or variants and their inherent methods, and the traits they
 //!   implement; traits their items and implementors.
-//! - **Doc comments** are Markdown, with rustdoc's sections (`# Examples`,
-//!   `# Panics`, `# Errors`, `# Safety`) and intra-doc links: a link to an
-//!   item documented by the plugin (in any of its crates) becomes a
-//!   reference to it; one to another crate's item, a link to its rustdoc
-//!   pages (the standard library's, or docs.rs). Code blocks are Rust
-//!   unless they say otherwise, without their hidden (`# `) lines.
+//! - **Doc comments** are Markdown by default (any `doc_format` works),
+//!   with rustdoc's sections (`# Examples`, `# Panics`, `# Errors`,
+//!   `# Safety`; the `headings` style) and its own constructs as nodes: an
+//!   intra-doc link to an item documented by the plugin (in any of its
+//!   crates) is a reference to it (an `rs:obj` role); one to another
+//!   crate's item, a link to its rustdoc pages (the standard library's, or
+//!   docs.rs). Fenced code blocks are Rust unless they say otherwise,
+//!   without their hidden (`# `) lines. A re-export's note is a paragraph.
 //! - **The `rs` domain:** a describe directive (`rs:struct`) and an
 //!   auto directive (`rs:auto-struct`) for each of `module`, `struct`,
 //!   `enum`, `variant`, `union`, `trait`, `function`, `method`, `field`,
@@ -55,11 +66,11 @@
 //!   re-export of an item documented elsewhere is what it re-exports
 //!   (none for a primitive type).
 //!
-//! Settings: `crates` (required for generated pages), `toolchain` (default
-//! [`NIGHTLY`], one that writes the format this plugin reads; `""` runs
-//! cargo as found), `target_dir` (cargo's own by default), and those of
-//! the framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
-//! `generate`, `primary`).
+//! Settings: `crates` (required), `toolchain` (default [`NIGHTLY`], one
+//! that writes the format this plugin reads; `""` runs cargo as found),
+//! `target_dir` (cargo's own by default), and those of the framework
+//! (`private`, `doc_format`, `doc_style`, `primary`). The extraction is
+//! cached in the plugin's stash, keyed on the nightly's version.
 
 mod cargo;
 mod docs;
@@ -73,7 +84,7 @@ use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, Item, ItemKind};
 use lsdocs_apidoc_plugin::{
-    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary,
+    Alias, Construct, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary,
 };
 use lsdocs_plugin_sdk::Plugin;
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
@@ -126,7 +137,26 @@ impl Language for Rust {
         DocStyle::Headings
     }
 
-    fn extract(&self, options: &Value, root: &Path) -> Result<Extracted, String> {
+    fn entries_option(&self) -> &str {
+        "crates"
+    }
+
+    fn cache_key(&self) -> String {
+        // The toolchain the default setting runs: its rustc names the
+        // nightly's exact build.
+        let version = std::process::Command::new("rustc")
+            .arg(format!("+{NIGHTLY}"))
+            .arg("--version")
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default();
+        format!("{NIGHTLY} {version}")
+    }
+
+    fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {
         let entries: Vec<cargo::Entry> = match options.get("crates") {
             Some(crates) => serde_json::from_value(crates.clone()).map_err(|e| {
                 format!(
@@ -151,10 +181,31 @@ impl Language for Rust {
         let mut files: Vec<String> = Vec::new();
         let mut diagnostics = Vec::new();
         let mut crates = Vec::new();
-        for entry in &entries {
-            let entry = entry.crate_entry();
-            let documented = match cargo::document(&entry, root, &settings) {
+        // The entries' paths, as the framework reads them to resolve the
+        // syntax of a file's doc comments.
+        let held: Vec<String> = entries
+            .iter()
+            .map(|e| cargo::normalize(&e.crate_entry().path))
+            .collect();
+        let documenting = cargo::crates(&entries, root);
+        let mut entry_paths = Vec::new();
+        for (n, entry) in documenting.iter().enumerate() {
+            if run.cancelled() {
+                return Err(cargo::CANCELLED.to_owned());
+            }
+            run.progress(
+                &format!("Documenting the Rust crate at {}", entry.path),
+                u8::try_from(n * 100 / documenting.len()).ok(),
+            );
+            let documented = match cargo::document(
+                entry,
+                root,
+                &settings,
+                &|message, percentage| run.progress(message, percentage),
+                &|| run.cancelled(),
+            ) {
                 Ok(d) => d,
+                Err(message) if run.cancelled() => return Err(message),
                 Err(message) => {
                     diagnostics.push(problem(message));
                     continue;
@@ -176,11 +227,14 @@ impl Language for Rust {
                 relocate(&mut extracted.root, base);
             }
             crates.push((documented.krate, extracted));
+            entry_paths.push(cargo::normalize(&entry.path));
         }
         files.sort();
         files.dedup();
-        let mut items = extract::finish(crates);
-        lines::set(&mut items, root);
+        let mut items = extract::finish(crates, root);
+        for (item, entry) in items.iter_mut().zip(&entry_paths) {
+            hold(item, &held, entry);
+        }
         Ok(Extracted {
             items,
             files,
@@ -241,6 +295,23 @@ fn problem(message: String) -> Diagnostic {
         message,
         code: Some("apidoc-rust".into()),
         ..Diagnostic::default()
+    }
+}
+
+/// Gives the items whose file no entry path holds (a rustdoc JSON entry,
+/// `include!` from `OUT_DIR`, a crate named by its `Cargo.toml`) the path of
+/// their crate's entry, so they take its doc comment syntax. What it says
+/// of where their docs are goes.
+fn hold(item: &mut Item, held: &[String], entry: &str) {
+    if let Some(location) = &mut item.location
+        && !held.iter().any(|path| cargo::inside(path, &location.file))
+    {
+        location.file = entry.to_owned();
+        location.line = None;
+        item.docs_map.clear();
+    }
+    for member in &mut item.members {
+        hold(member, held, entry);
     }
 }
 

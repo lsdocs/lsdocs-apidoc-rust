@@ -1,7 +1,10 @@
 //! Running rustdoc (through cargo) for a crate's JSON, and reading it.
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use rustdoc_types::{Crate, FORMAT_VERSION};
 use serde::Deserialize;
@@ -19,11 +22,21 @@ pub(crate) enum Entry {
 }
 
 /// A crate, with what to build it with.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CrateEntry {
     /// Its directory (or `Cargo.toml`), or a JSON file.
     pub path: String,
+    /// The parser extension of its doc comments: the framework reads it
+    /// from the entry; the plugin ignores it.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub doc_format: Option<String>,
+    /// The docstring style of its doc comments: the framework reads it
+    /// from the entry; the plugin ignores it.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub doc_style: Option<String>,
     /// The package, in a workspace (`-p`).
     #[serde(default)]
     pub package: Option<String>,
@@ -43,14 +56,74 @@ impl Entry {
         match self {
             Entry::Path(path) => CrateEntry {
                 path: path.clone(),
-                package: None,
-                features: Vec::new(),
-                all_features: false,
-                no_default_features: false,
+                ..CrateEntry::default()
             },
             Entry::Crate(c) => c.clone(),
         }
     }
+}
+
+impl CrateEntry {
+    /// Whether the entry names nothing but a path: no package, no
+    /// features.
+    fn path_only(&self) -> bool {
+        self.package.is_none()
+            && self.features.is_empty()
+            && !self.all_features
+            && !self.no_default_features
+    }
+
+    /// The directory it holds, if it is a crate's: its own, or its
+    /// manifest's; none for a JSON file.
+    fn directory(&self) -> Option<String> {
+        if self.path.ends_with(".json") {
+            None
+        } else if self.path.ends_with("Cargo.toml") {
+            Some(parent(&normalize(&self.path)))
+        } else {
+            Some(normalize(&self.path))
+        }
+    }
+}
+
+/// The crates `entries` name. An entry with only a path, in a directory of
+/// no crate of its own (no `Cargo.toml`) and inside another entry's crate
+/// directory, documents nothing: it only sets doc comment syntax for the
+/// files under it, which the framework reads from the entries.
+pub(crate) fn crates(entries: &[Entry], root: &Path) -> Vec<CrateEntry> {
+    let all: Vec<CrateEntry> = entries.iter().map(Entry::crate_entry).collect();
+    let candidate = |e: &CrateEntry| {
+        e.path_only()
+            && e.directory().is_some_and(|dir| {
+                !e.path.ends_with("Cargo.toml") && !root.join(&dir).join("Cargo.toml").exists()
+            })
+    };
+    // The directories of the crates, that is of the entries not candidates.
+    let directories: Vec<String> = all
+        .iter()
+        .filter(|e| !candidate(e))
+        .filter_map(CrateEntry::directory)
+        .collect();
+    all.into_iter()
+        .filter(|e| {
+            !(candidate(e)
+                && e.directory().is_some_and(|dir| {
+                    directories
+                        .iter()
+                        .any(|outer| *outer != dir && inside(outer, &dir))
+                }))
+        })
+        .collect()
+}
+
+/// Whether `path` is `dir` or under it (both normalised, `/`-separated).
+pub(crate) fn inside(dir: &str, path: &str) -> bool {
+    dir == "."
+        || dir.is_empty()
+        || path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// How cargo is run.
@@ -81,6 +154,8 @@ pub(crate) fn document(
     entry: &CrateEntry,
     root: &Path,
     settings: &Settings,
+    progress: &dyn Fn(&str, Option<u8>),
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Documented, String> {
     let full = root.join(&entry.path);
     if entry.path.ends_with(".json") {
@@ -96,6 +171,9 @@ pub(crate) fn document(
     } else {
         (full.join("Cargo.toml"), join(&entry.path, "Cargo.toml"))
     };
+    if cancelled() {
+        return Err(CANCELLED.to_owned());
+    }
     let metadata = metadata(&manifest)?;
     let package = package(&metadata, &manifest, entry.package.as_deref())?;
     let lib = package
@@ -131,6 +209,7 @@ pub(crate) fn document(
         }
         None => PathBuf::from(&metadata.target_directory),
     };
+    cmd.args(["--message-format", "json"]);
     cmd.args(["--", "-Z", "unstable-options", "--output-format", "json"]);
     if settings.private {
         cmd.arg("--document-private-items");
@@ -138,10 +217,18 @@ pub(crate) fn document(
     // What a parent cargo or rustup set (when lsdocs runs under them)
     // must not choose the toolchain.
     cmd.env_remove("RUSTUP_TOOLCHAIN");
-    let output = cmd.output().map_err(|e| format!("cannot run cargo: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(20).collect();
+    let ran = run_cargo(cmd, &package.name, progress, cancelled)?;
+    if !ran.success {
+        let stderr = &ran.stderr;
+        let tail: Vec<&str> = ran
+            .errors
+            .iter()
+            .rev()
+            .take(20)
+            .map(String::as_str)
+            .collect();
+        let stderr_tail: Vec<&str> = stderr.lines().rev().take(20).collect();
+        let tail: Vec<&str> = if tail.is_empty() { stderr_tail } else { tail };
         let tail: Vec<&str> = tail.into_iter().rev().collect();
         let mut message = format!(
             "`cargo rustdoc` failed for `{}`:\n{}",
@@ -181,6 +268,118 @@ pub(crate) fn document(
         base: Some(normalize(&base)),
         files: vec![manifest_rel],
     })
+}
+
+/// The error of a run stopped because the plugin is shutting down.
+pub(crate) const CANCELLED: &str = "cancelled: the plugin is shutting down";
+
+/// What cargo did.
+struct Ran {
+    success: bool,
+    /// The errors it reported as JSON messages, as rendered.
+    errors: Vec<String>,
+    stderr: String,
+}
+
+/// Runs `cmd` (cargo, with `--message-format json`), reporting each unit it
+/// builds as progress, and kills it and what it started when `cancelled`
+/// says so (an `Err`).
+fn run_cargo(
+    mut cmd: Command,
+    package: &str,
+    progress: &dyn Fn(&str, Option<u8>),
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Ran, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        // Its own process group, to stop everything it starts at once.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let (stdout, stderr, pid) = (child.stdout.take(), child.stderr.take(), child.id());
+    let finished = AtomicBool::new(false);
+    let stopped = AtomicBool::new(false);
+    let (finished, stopped) = (&finished, &stopped);
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while !finished.load(Ordering::SeqCst) {
+                if cancelled() {
+                    stopped.store(true, Ordering::SeqCst);
+                    kill_tree(pid);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let reader = scope.spawn(move || {
+            let mut text = String::new();
+            if let Some(mut stderr) = stderr {
+                let _ = stderr.read_to_string(&mut text);
+            }
+            text
+        });
+        let mut errors = Vec::new();
+        let mut built = 0usize;
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match message.get("reason").and_then(Value::as_str) {
+                    Some("compiler-artifact") => {
+                        built += 1;
+                        progress(&format!("Building {package} ({built} units built)"), None);
+                    }
+                    Some("compiler-message") => {
+                        let inner = message.get("message");
+                        let level = inner.and_then(|m| m.get("level")).and_then(Value::as_str);
+                        if let (Some("error"), Some(rendered)) = (
+                            level,
+                            inner
+                                .and_then(|m| m.get("rendered"))
+                                .and_then(Value::as_str),
+                        ) {
+                            errors.extend(rendered.trim_end().lines().map(str::to_owned));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let status = child.wait();
+        finished.store(true, Ordering::SeqCst);
+        let stderr = reader.join().unwrap_or_default();
+        (status, errors, stderr)
+    });
+    let (status, errors, stderr) = ran;
+    if stopped.load(Ordering::SeqCst) {
+        return Err(CANCELLED.to_owned());
+    }
+    let status = status.map_err(|e| format!("cannot run cargo: {e}"))?;
+    Ok(Ran {
+        success: status.success(),
+        errors,
+        stderr,
+    })
+}
+
+/// Stops process `pid` and everything it started.
+fn kill_tree(pid: u32) {
+    let pid = pid.to_string();
+    let _ = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .output()
+    } else {
+        // The process group it leads.
+        Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .output()
+    };
 }
 
 /// Reads rustdoc's JSON, checking its format is the one this plugin
