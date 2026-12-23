@@ -75,6 +75,7 @@ fn extracts_a_crate() {
         [
             "Opaque",
             "shapes",
+            "layout",
             "Revealed",
             "Circle",
             "HashMap",
@@ -148,20 +149,18 @@ fn extracts_a_crate() {
             "Display"
         ]
     );
-    // Hidden doctest lines go; code blocks say they are Rust. The trait
-    // implementations are links to rustdoc's pages.
+    // The trait implementations are links to rustdoc's pages.
     let point = find(items, "geo::Point");
+    assert_eq!(point.sections[0].0, "Trait implementations");
     assert!(
-        point.docs.as_deref().unwrap().starts_with(&format!(
-            "A point.\n\n# Examples\n\n{}\n\n# Trait implementations\n\n- {}\n",
-            placeholder(0),
-            placeholder(1)
-        )),
-        "{}",
-        docs(items, "geo::Point")
+        point.sections[0]
+            .1
+            .starts_with(&format!("- {}\n", placeholder(0))),
+        "{:?}",
+        point.sections
     );
     assert_eq!(
-        point.docs_nodes[1].node,
+        point.docs_nodes[0].node,
         DocNode::Link {
             url: "https://doc.rust-lang.org/stable/core/fmt/trait.Debug.html".into(),
             title: Some("Debug".into())
@@ -217,11 +216,13 @@ fn extracts_a_crate() {
         "{implementors:?}"
     );
     let at = implementors.len();
-    assert!(docs(items, "geo::Area").ends_with(&format!(
-        "# Implementors\n\n- {}\n- {}",
-        placeholder(at - 2),
-        placeholder(at - 1)
-    )));
+    assert_eq!(
+        area_item.sections,
+        [(
+            "Implementors".to_owned(),
+            format!("- {}\n- {}", placeholder(at - 2), placeholder(at - 1))
+        )]
+    );
     assert_eq!(
         sig(items, "geo::shapes::Square"),
         "pub struct Square(pub f64);"
@@ -253,9 +254,10 @@ fn extracts_a_crate() {
         "macro_rules! point {\n    ($x:expr, $y:expr) => { ... };\n}"
     );
     assert_eq!(
-        docs(items, "geo::old"),
-        "Old.\n\n# Deprecated\n\nSince 0.2.0: use `total`"
+        find(items, "geo::old").deprecated.as_deref(),
+        Some("Since 0.2.0: use `total` or it, see [why](https://x.test), not v[i] or m[i][j]")
     );
+    assert_eq!(docs(items, "geo::old"), "Old.");
     let location = find(items, "geo::shapes::Circle").location.clone().unwrap();
     assert_eq!(location.file, "tests/fixture/src/shapes.rs");
     assert_eq!(location.line, Some(7));
@@ -324,18 +326,25 @@ async fn documents_a_crate_with_references() {
     ] {
         assert!(all.contains(&expected.to_owned()), "no {expected}: {all:?}");
     }
-    // rustdoc's sections are parts of the item, not sections of the page.
-    let sections: Vec<String> = geo
+    // Headings are sections where they are written.
+    let headings: Vec<String> = geo
         .descendants()
         .filter_map(|n| match n {
-            Node::Section(s) => s.id.clone(),
+            Node::Section(s) => match s.children.first() {
+                Some(Node::Heading(h)) => Some(plain_text(&h.children)),
+                _ => None,
+            },
             _ => None,
         })
         .collect();
-    assert!(
-        !sections.iter().any(|s| !s.starts_with("rs.")),
-        "{sections:?}"
-    );
+    for expected in ["Examples", "Arguments"] {
+        assert!(
+            headings.iter().any(|h| h == expected),
+            "no {expected}: {headings:?}"
+        );
+    }
+    // What the plugin adds is under no heading.
+    assert!(!headings.iter().any(|h| h == "Trait implementations"));
     let text = plain_text(&geo.children);
     for expected in [
         "Example",
@@ -355,15 +364,6 @@ async fn documents_a_crate_with_references() {
         geo.descendants()
             .any(|n| matches!(n, Node::Admonition(a) if a.kind == "deprecated"))
     );
-    // Parameters from `# Arguments`.
-    let new = geo
-        .descendants()
-        .find(|n| {
-            matches!(n, Node::Custom(c) if c.kind == "api-item"
-                && matches!(c.children.first(), Some(Node::ObjectTarget(t)) if t.id == "rs.geo.Point.new"))
-        })
-        .unwrap();
-    assert!(plain_text(std::slice::from_ref(new)).contains("Parameters"));
 }
 
 #[test]
@@ -438,6 +438,7 @@ fn declares_the_rust_vocabulary() {
         .flat_map(|c| [format!("rs:{c}"), format!("rs:auto-{c}")])
         .collect();
     directives.extend([
+        "rs:auto-group".to_owned(),
         "rs:current-module".to_owned(),
         "rs:currentmodule".to_owned(),
     ]);
@@ -660,6 +661,7 @@ fn declares_hooks() {
         .iter()
         .flat_map(|c| [format!("rs:{c}"), format!("rs:auto-{c}")])
         .chain([
+            "rs:auto-group".to_owned(),
             "rs:current-module".to_owned(),
             "rs:currentmodule".to_owned(),
         ])
@@ -676,6 +678,8 @@ fn declares_hooks() {
             "domain": "string",
             "name": "string",
             "construct": "string",
+            "group": "boolean",
+            "within": {"optional": {"list": "string"}},
             "scope": {"list": "string"},
             "members": "boolean",
             "span": "any"
@@ -688,7 +692,10 @@ fn declares_hooks() {
             "extracted": "any",
             "items": "any",
             "syntax": "any",
-            "parsed": "any"
+            "parsed": "any",
+            "groups": "any",
+            "laid_out": "any",
+            "owners": "any"
         }}
     }});
     let link_targets = json!({"collection": {
@@ -711,10 +718,15 @@ fn declares_hooks() {
             "domains": {"list": "string"}
         }}
     }});
-    let mut applying: Vec<Value> = directives.iter().map(|d| json!({"directive": d})).collect();
-    applying.push(json!({"role": "rs:*"}));
+    let mut placing = describing.clone();
+    placing.push(index.clone());
+    let mut applying = vec![json!({"role": "rs:*"})];
     applying.extend(ROLES.iter().map(|r| json!({"role": r})));
-    applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
+    applying.extend([
+        json!({"node": "custom:api-item"}),
+        json!({"node": "custom:api-scope"}),
+        index.clone(),
+    ]);
     assert_eq!(
         serde_json::to_value(&capabilities.hooks).unwrap(),
         json!([
@@ -734,12 +746,25 @@ fn declares_hooks() {
                 "writes": [index, link_targets, link_roles]
             },
             {
+                "id": "place",
+                "scope": "document",
+                "stage": "draft",
+                "reads": placing,
+                "writes": [{"node": "*"}]
+            },
+            {
                 "id": "apply",
                 "scope": "document",
                 "stage": "edit",
                 "priority": 300,
                 "reads": applying,
-                "writes": [{"node": "*"}]
+                "writes": [
+                    {"node": "link"},
+                    {"node": "pending_reference"},
+                    {"node": "inline_code"},
+                    {"node": "text"},
+                    {"node": "custom:api-scope"}
+                ]
             }
         ])
     );
@@ -747,7 +772,10 @@ fn declares_hooks() {
     let defines = serde_json::to_value(&capabilities.defines).unwrap();
     assert_eq!(
         defines["nodes"],
-        json!([{"name": "custom:api-item", "override": true}])
+        json!([
+            {"name": "custom:api-item", "override": true},
+            {"name": "custom:api-scope", "override": true}
+        ])
     );
 }
 
@@ -843,29 +871,50 @@ fn intra_doc_link_becomes_a_role_node() {
 }
 
 #[test]
-fn fenced_code_becomes_a_code_block_without_hidden_lines() {
+fn headings_and_code_are_left_to_the_parser() {
     let found = extract(json!({"crates": ["tests/fixture"]}));
-    let point = find(&found.items, "geo::Point");
-    // The block is the first node; the trait implementations follow.
+    let point = find(&found.items, "geo::Point").docs.clone().unwrap();
     assert!(
-        point
-            .docs
-            .as_deref()
+        point.starts_with("A point.\n\n# Examples\n\n```\n# use geo::Point;\nlet p ="),
+        "{point}"
+    );
+}
+
+/// A module's comment lays out its members under its headings.
+#[tokio::test]
+async fn rust_module_lays_out_its_members() {
+    let page = "# API\n\n```{rs:auto-module} geo::layout\n```\n";
+    let out = run_page(page).await;
+    let (doc, diagnostics) = &out[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let section = |title: &str| {
+        doc.descendants()
+            .find(|n| {
+                matches!(n, Node::Section(s) if matches!(s.children.first(),
+                    Some(Node::Heading(h)) if plain_text(&h.children) == title))
+            })
             .unwrap()
-            .starts_with(&format!("A point.\n\n# Examples\n\n{}\n\n", placeholder(0)))
-    );
-    assert_eq!(
-        point.docs_nodes[0].node,
-        DocNode::CodeBlock {
-            language: Some("rust".into()),
-            code: "let p = Point::new(1.0, 2.0);\nassert_eq!(p.x, 1.0);".into()
-        }
-    );
-    assert!(
-        point.docs_nodes[0]
-            .original
-            .starts_with("```\n# use geo::Point;")
-    );
+            .children()
+    };
+    // The items under each heading, by the ids links to them go to.
+    let items = |title: &str| -> Vec<String> {
+        let mut inner = lsdocs_plugin_sdk::doctree::Document::new("section");
+        inner.children = section(title).to_vec();
+        inner
+            .descendants()
+            .filter_map(|n| match n {
+                Node::ObjectTarget(t) => Some(t.id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(items("Helpers"), ["rs.geo.layout.to_px"]);
+    assert_eq!(items("Units"), ["rs.geo.layout.Px"]);
+    let shown = doc
+        .descendants()
+        .filter(|n| matches!(n, Node::ObjectTarget(_)))
+        .count();
+    assert_eq!(shown, 4, "the module, two under headings and `other`");
 }
 
 #[test]

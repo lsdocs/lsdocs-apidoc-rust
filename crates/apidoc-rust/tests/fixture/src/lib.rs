@@ -155,7 +155,7 @@ pub unsafe extern "C" fn raw(ptr: *const u8, len: usize) -> i32 {
 pub async fn later() {}
 
 /// Old.
-#[deprecated(since = "0.2.0", note = "use `total`")]
+#[deprecated(since = "0.2.0", note = "use [`total`] or [it](total), see [why](https://x.test), not v[i] or m[i][j]")]
 pub fn old() {}
 
 /// Makes a point.
@@ -172,4 +172,30 @@ pub trait CopyArea = Area + Copy;
 unsafe extern "C" {
     /// Something foreign.
     pub type Opaque;
+}
+
+/// Lengths.
+///
+/// # Helpers
+///
+/// ```{rs:auto-function} to_px
+/// ```
+///
+/// # Units
+///
+/// ```{rs:auto-group} units
+/// ```
+pub mod layout {
+    /// Pixels.
+    ///
+    /// :group: units
+    pub struct Px;
+
+    /// Another one.
+    pub fn other() {}
+
+    /// To pixels.
+    pub fn to_px() -> Px {
+        Px
+    }
 }

@@ -42,13 +42,16 @@
 //!   or variants and their inherent methods, and the traits they
 //!   implement; traits their items and implementors.
 //! - **Doc comments** are Markdown by default (any `doc_format` works),
-//!   with rustdoc's sections (`# Examples`, `# Panics`, `# Errors`,
-//!   `# Safety`; the `headings` style) and its own constructs as nodes: an
-//!   intra-doc link to an item documented by the plugin (in any of its
-//!   crates) is a reference to it (an `rs:obj` role); one to another
-//!   crate's item, a link to its rustdoc pages (the standard library's, or
-//!   docs.rs). Fenced code blocks are Rust unless they say otherwise,
-//!   without their hidden (`# `) lines. A re-export's note is a paragraph.
+//!   parsed as any page is: a heading is a section where it is written,
+//!   and a fenced directive a directive. An intra-doc link to an item
+//!   documented by the plugin (in any of its crates) is a reference to it
+//!   (an `rs:obj` role); one to another crate's item, a link to its
+//!   rustdoc pages (the standard library's, or docs.rs). Fenced code
+//!   blocks are Rust unless they say otherwise, without their hidden
+//!   (`# `) lines; a `code-block` directive's code is shown as written. A
+//!   re-export's note is a paragraph.
+//! - **Groups:** `:group: name` on a line of its own in a doc comment puts
+//!   the item in a group, which `rs:auto-group` places.
 //! - **The `rs` domain:** a describe directive (`rs:struct`) and an
 //!   auto directive (`rs:auto-struct`) for each of `module`, `struct`,
 //!   `enum`, `variant`, `union`, `trait`, `function`, `method`, `field`,
@@ -69,7 +72,7 @@
 //! Settings: `crates` (required), `toolchain` (default [`NIGHTLY`], one
 //! that writes the format this plugin reads; `""` runs cargo as found),
 //! `target_dir` (cargo's own by default), and those of the framework
-//! (`private`, `doc_format`, `doc_style`, `primary`). The extraction is
+//! (`private`, `doc_format`, `doc_style`, `primary`, `groups`). The extraction is
 //! cached in the plugin's stash, keyed on the nightly's version.
 
 mod cargo;
@@ -82,11 +85,12 @@ mod types;
 
 use std::path::Path;
 
-use lsdocs_apidoc::{DocStyle, Item, ItemKind};
+use lsdocs_apidoc::{Item, ItemKind};
 use lsdocs_apidoc_plugin::{
     Alias, Construct, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary,
 };
 use lsdocs_plugin_sdk::Plugin;
+use lsdocs_plugin_sdk::doctree::CodeBlock;
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use serde_json::Value;
 
@@ -133,8 +137,8 @@ impl Language for Rust {
         "md"
     }
 
-    fn doc_style(&self) -> DocStyle {
-        DocStyle::Headings
+    fn code_block(&self, block: &mut CodeBlock) {
+        docs::code_block(block);
     }
 
     fn entries_option(&self) -> &str {

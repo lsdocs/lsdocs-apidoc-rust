@@ -38,9 +38,9 @@ pub(crate) struct Extracted {
     documented: HashMap<Id, Vec<String>>,
     /// The rustdoc id of each documented item, by path.
     ids: HashMap<Vec<String>, Id>,
-    /// Text added to items' doc comments (trait implementations,
-    /// implementors, deprecation), by path.
-    added: HashMap<Vec<String>, String>,
+    /// The sections added after items' doc comments (trait
+    /// implementations, implementors), by path: titles and texts.
+    sections: HashMap<Vec<String>, Vec<(String, String)>>,
     /// The re-export notes of items, by path.
     notes: HashMap<Vec<String>, String>,
 }
@@ -52,7 +52,7 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
         reachable: HashSet::new(),
         documented: HashMap::new(),
         ids: HashMap::new(),
-        added: HashMap::new(),
+        sections: HashMap::new(),
         notes: HashMap::new(),
         files: BTreeMap::new(),
         inlining: Vec::new(),
@@ -64,17 +64,16 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
         files: walker.files.into_keys().collect(),
         documented: walker.documented,
         ids: walker.ids,
-        added: walker.added,
+        sections: walker.sections,
         notes: walker.notes,
     })
 }
 
 /// Rewrites the doc comments of every crate's items, now that it is known
-/// where each item is documented: rustdoc's own constructs become nodes
-/// behind placeholders (intra-doc links to items documented in any of the
-/// crates are roles, others links to rustdoc pages; code blocks lose their
-/// hidden lines), and the docs map follows. `root` is the project
-/// directory, which the items' files are relative to.
+/// where each item is documented: intra-doc links become nodes behind
+/// placeholders (roles to items documented in any of the crates, links to
+/// rustdoc pages for others), and the docs map follows. `root` is the
+/// project directory, which the items' files are relative to.
 pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> {
     let names: HashSet<&str> = crates
         .iter()
@@ -134,25 +133,31 @@ fn rewrite(
             note,
         ));
     }
-    if let Some(added) = extracted.added.get(&item.path) {
+    // rustdoc resolves no links in a deprecation note: they are their text.
+    // Other brackets (`v[i]`) are not links.
+    if let Some(note) = &mut item.deprecated {
+        *note = docs::clean(note, &mut nodes, &|dest| {
+            let written = dest.starts_with('`') || note.contains(&format!("]({dest})"));
+            (written && !dest.contains("://")).then_some(Target::Text)
+        })
+        .text;
+    }
+    for (title, added) in extracted.sections.get(&item.path).into_iter().flatten() {
         let added = docs::clean(added, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {
                 Ok(n) => target(krate, extracted, names, &Id(n)),
                 Err(_) => Target::Text,
             })
         });
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&added.text);
+        item.sections.push((title.clone(), added.text));
     }
     if text.trim().is_empty() {
         item.docs = None;
     } else {
         item.docs = Some(text);
         item.docs_map = map;
-        item.docs_nodes = nodes;
     }
+    item.docs_nodes = nodes;
     for member in &mut item.members {
         rewrite(member, krate, extracted, names, sources);
     }
@@ -240,7 +245,7 @@ struct Walker<'a> {
     reachable: HashSet<Id>,
     documented: HashMap<Id, Vec<String>>,
     ids: HashMap<Vec<String>, Id>,
-    added: HashMap<Vec<String>, String>,
+    sections: HashMap<Vec<String>, Vec<(String, String)>>,
     notes: HashMap<Vec<String>, String>,
     files: BTreeMap<String, ()>,
     /// Modules being inlined (glob re-exports), against cycles.
@@ -779,26 +784,24 @@ impl Walker<'_> {
         if let Some(deprecation) = &source.deprecation
             && !matches!(source.inner, ItemEnum::StructField(_))
         {
-            let text = match (&deprecation.since, &deprecation.note) {
+            item.deprecated = Some(match (&deprecation.since, &deprecation.note) {
                 (Some(since), Some(note)) => format!("Since {since}: {note}"),
                 (Some(since), None) => format!("Since {since}."),
                 (None, Some(note)) => note.clone(),
                 (None, None) => String::new(),
-            };
-            self.add(&full, format!("# Deprecated\n\n{text}"));
+            });
         }
         self.documented.entry(*id).or_insert_with(|| full.clone());
         self.ids.insert(full, *id);
         Some(item)
     }
 
-    /// Adds a section to an item's doc comment.
-    fn add(&mut self, path: &[String], text: String) {
-        let added = self.added.entry(path.to_vec()).or_default();
-        if !added.is_empty() {
-            added.push_str("\n\n");
-        }
-        added.push_str(&text);
+    /// Adds a section after an item's doc comment.
+    fn add(&mut self, path: &[String], title: &str, lines: &[String]) {
+        self.sections
+            .entry(path.to_vec())
+            .or_default()
+            .push((title.to_owned(), lines.join("\n")));
     }
 
     /// A tuple's fields, as written in it: `pub T, _`.
@@ -861,10 +864,7 @@ impl Walker<'_> {
             }
         }
         if !traits.is_empty() {
-            self.add(
-                &item.path,
-                format!("# Trait implementations\n\n{}", traits.join("\n")),
-            );
+            self.add(&item.path, "Trait implementations", &traits);
         }
     }
 
@@ -891,7 +891,7 @@ impl Walker<'_> {
             })
             .collect();
         if !lines.is_empty() {
-            self.add(path, format!("# Implementors\n\n{}", lines.join("\n")));
+            self.add(path, "Implementors", &lines);
         }
     }
 }

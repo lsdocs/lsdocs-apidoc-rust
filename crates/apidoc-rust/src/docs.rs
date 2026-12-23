@@ -1,14 +1,15 @@
-//! rustdoc's Markdown, with its own constructs made nodes: intra-doc
-//! links become role nodes (or link nodes for another crate's pages), and
-//! fenced code blocks code blocks, without their hidden lines and Rust by
-//! default. Each is a placeholder in the text ([`lsdocs_apidoc::placeholder`])
-//! and a [`RecordedNode`] on the item; the rest of the Markdown is kept as
-//! written.
+//! rustdoc's Markdown, with the one construct no Markdown parser knows
+//! made nodes: intra-doc links become role nodes (or link nodes for
+//! another crate's pages). Each is a placeholder in the text
+//! ([`lsdocs_apidoc::placeholder`]) and a [`RecordedNode`] on the item; the
+//! rest of the Markdown is kept as written, for its parser. The code
+//! blocks the parser makes are Rust by default ([`code_block`]).
 
 use std::collections::HashMap;
 
 use lsdocs_apidoc::docstring::{closes, fence};
 use lsdocs_apidoc::{DocNode, DocSpan, RecordedNode, placeholder};
+use lsdocs_plugin_sdk::doctree::CodeBlock;
 
 /// What an intra-doc link's destination stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +40,7 @@ pub(crate) struct Segment {
 pub(crate) struct Cleaned {
     /// The text, with placeholders.
     pub text: String,
-    /// Where its runs come from in the original; text added (blank lines
-    /// around a block) is in none.
+    /// Where its runs come from in the original.
     pub segments: Vec<Segment>,
 }
 
@@ -48,7 +48,8 @@ pub(crate) struct Cleaned {
 /// `nodes` (after those already there). `resolve` maps a link destination,
 /// as written (a key of rustdoc's `links`), to what it stands for; `None`
 /// if rustdoc did not resolve it (a URL, say), which leaves the link as
-/// written.
+/// written. Code blocks are copied; a fence holding a directive
+/// (```` ```{seealso} ````) is not one, and its content is prose.
 pub(crate) fn clean(
     text: &str,
     nodes: &mut Vec<RecordedNode>,
@@ -62,104 +63,54 @@ pub(crate) fn clean(
             Some((start, line))
         })
         .collect();
+    let kinds = line_kinds(&lines);
     // Link reference definitions whose destination rustdoc resolved go;
     // their labels map to the destinations.
     let mut definitions: HashMap<String, String> = HashMap::new();
     let mut dropped = vec![false; lines.len()];
-    let mut open: Option<(char, usize)> = None;
     for (i, (_, line)) in lines.iter().enumerate() {
-        match open {
-            Some(o) => {
-                if closes(o, line) {
-                    open = None;
-                }
-            }
-            None => {
-                if let Some(f) = fence(line) {
-                    open = Some(f);
-                } else if let Some((label, dest)) = definition(line)
-                    && resolve(dest).is_some()
-                {
-                    definitions.insert(label.to_lowercase(), dest.to_owned());
-                    dropped[i] = true;
-                }
-            }
+        if kinds[i] == Line::Prose
+            && let Some((label, dest)) = definition(line)
+            && resolve(dest).is_some()
+        {
+            definitions.insert(label.to_lowercase(), dest.to_owned());
+            dropped[i] = true;
         }
     }
     let mut b = Builder {
         out: String::new(),
         segments: Vec::new(),
         nodes,
-        last_blank: true,
-        after_block: false,
     };
-    let end_of = |i: usize| lines[i].0 + lines[i].1.len();
+    let mut first = true;
     let mut i = 0;
     while i < lines.len() {
         if dropped[i] {
             i += 1;
             continue;
         }
-        if let Some(f) = fence(lines[i].1) {
-            // The block, up to its closing fence (or the end).
-            let (indent, info) = {
-                let line = lines[i].1;
-                let indent = &line[..line.len() - line.trim_start().len()];
-                (indent, line.trim_start()[f.1..].trim())
-            };
-            let rust = is_rust(info);
-            let mut j = i + 1;
-            let mut code: Vec<String> = Vec::new();
-            while j < lines.len() && !closes(f, lines[j].1) {
-                let line = lines[j].1;
-                let kept = if rust {
-                    shown_line(line)
-                } else {
-                    Some(line.to_owned())
-                };
-                if let Some(kept) = kept {
-                    let strip = line.len() - line.trim_start_matches(' ').len();
-                    let strip = strip.min(indent.len());
-                    code.push(kept[strip.min(kept.len())..].to_owned());
-                }
+        if !first {
+            b.out.push('\n');
+        }
+        first = false;
+        // A run of prose is read whole: a link may span lines.
+        let mut j = i + 1;
+        if kinds[i] == Line::Prose {
+            while j < lines.len() && !dropped[j] && kinds[j] == Line::Prose {
                 j += 1;
             }
-            let last = j.min(lines.len() - 1);
-            let input = (lines[i].0, end_of(last));
-            let language = if rust {
-                Some("rust".to_owned())
-            } else {
-                info.split([',', ' ', '\t'])
-                    .find(|t| !t.is_empty())
-                    .map(str::to_owned)
-            };
-            b.block(
-                indent,
-                DocNode::CodeBlock {
-                    language,
-                    code: code.join("\n"),
-                },
-                &text[input.0..input.1],
-                input,
-            );
-            i = j + 1;
-            continue;
         }
-        // A run of prose: up to a fence or a dropped line.
-        let mut j = i;
-        while j < lines.len() && !dropped[j] && fence(lines[j].1).is_none() {
-            j += 1;
-        }
-        let start = lines[i].0;
-        b.begin(lines[i].1.trim().is_empty());
-        links(
-            &text[start..end_of(j - 1)],
-            start,
-            &definitions,
-            resolve,
-            &mut b,
-        );
-        b.last_blank = lines[j - 1].1.trim().is_empty();
+        let (start, last) = (lines[i].0, lines[j - 1]);
+        let run = &text[start..last.0 + last.1.len()];
+        // What is copied before the prose: all of a code block's line, and
+        // the fence of a directive.
+        let prose = match kinds[i] {
+            Line::Prose => 0,
+            Line::Code => run.len(),
+            Line::Directive => run.len() - run.trim_start().trim_start_matches(['`', '~']).len(),
+        };
+        b.copy(&run[..prose], start);
+        links(&run[prose..], start + prose, &definitions, resolve, &mut b);
         i = j;
     }
     // Dropped definitions can leave blank lines at the end.
@@ -184,32 +135,69 @@ pub(crate) fn clean(
     }
 }
 
+/// What a line of Markdown is to [`clean`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Prose,
+    /// The opening fence of a directive.
+    Directive,
+    /// In a fenced code block, its fences included, or a directive's
+    /// closing fence.
+    Code,
+}
+
+/// The directives whose content is code.
+const CODE_DIRECTIVES: [&str; 5] = [
+    "code-block",
+    "code",
+    "code-cell",
+    "sourcecode",
+    "literalinclude",
+];
+
+fn line_kinds(lines: &[(usize, &str)]) -> Vec<Line> {
+    // The directives open around the line, and the code block it is in.
+    let mut directives: Vec<(char, usize)> = Vec::new();
+    let mut code: Option<(char, usize)> = None;
+    lines
+        .iter()
+        .map(|&(_, line)| {
+            if let Some(open) = code {
+                if closes(open, line) {
+                    code = None;
+                }
+                return Line::Code;
+            }
+            if let Some(at) = directives.iter().rposition(|&open| closes(open, line)) {
+                directives.truncate(at);
+                return Line::Code;
+            }
+            let Some(open) = fence(line) else {
+                return Line::Prose;
+            };
+            let info = line.trim_start()[open.1..].trim_start();
+            let directive = info
+                .strip_prefix('{')
+                .and_then(|rest| rest.split('}').next())
+                .is_some_and(|name| !CODE_DIRECTIVES.contains(&name.trim()));
+            if directive {
+                directives.push(open);
+                return Line::Directive;
+            }
+            code = Some(open);
+            Line::Code
+        })
+        .collect()
+}
+
 /// The cleaned text and its segments, as it is built.
 pub(crate) struct Builder<'n> {
     out: String,
     segments: Vec<Segment>,
     nodes: &'n mut Vec<RecordedNode>,
-    /// Whether the last line written is blank (or there is none).
-    last_blank: bool,
-    /// Whether the last thing written is a block's placeholder.
-    after_block: bool,
 }
 
 impl Builder<'_> {
-    /// Starts a new line (the next of the output), a blank one after a
-    /// block's placeholder if `blank` is not.
-    fn begin(&mut self, blank: bool) {
-        if self.out.is_empty() {
-            return;
-        }
-        self.out.push('\n');
-        if self.after_block && !blank {
-            self.out.push('\n');
-            self.last_blank = true;
-        }
-        self.after_block = false;
-    }
-
     /// Copies `text`, which starts at `at` in the original.
     fn copy(&mut self, text: &str, at: usize) {
         if text.is_empty() {
@@ -244,18 +232,6 @@ impl Builder<'_> {
             original: original.to_owned(),
         });
         self.replace(&token, input);
-    }
-
-    /// A block node on lines of its own.
-    fn block(&mut self, indent: &str, node: DocNode, original: &str, input: (usize, usize)) {
-        self.begin(false);
-        if !self.last_blank && !self.out.is_empty() {
-            self.out.push('\n');
-        }
-        self.out.push_str(indent);
-        self.node(node, original, input);
-        self.last_blank = false;
-        self.after_block = true;
     }
 }
 
@@ -313,6 +289,24 @@ pub(crate) fn through(segments: &[Segment], input: &[DocSpan]) -> Vec<DocSpan> {
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
+
+/// Makes a code block Rust, without its hidden lines, if it is what
+/// rustdoc takes for Rust.
+pub(crate) fn code_block(block: &mut CodeBlock) {
+    let words = |part: &Option<String>| part.as_deref().is_none_or(is_rust);
+    if !words(&block.language) || !words(&block.info) {
+        return;
+    }
+    block.language = Some("rust".to_owned());
+    block.info = None;
+    block.value = block
+        .value
+        .split('\n')
+        .filter_map(shown_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+}
+
 /// Whether a code block's info string makes it Rust, as rustdoc reads
 /// it: no language, `rust`, or only rustdoc's attributes.
 fn is_rust(info: &str) -> bool {
@@ -515,8 +509,6 @@ fn link(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use lsdocs_apidoc::{DocSpan, placeholder};
-
     use super::*;
 
     fn resolve(dest: &str) -> Option<Target> {
@@ -582,42 +574,72 @@ mod tests {
     }
 
     #[test]
-    fn rust_code_blocks_become_code_blocks() {
-        let text = "Use it:\n\n```\n# use k::P;\nlet p = P::new();\n## not hidden\n#\n```\n\n```text\n# shown\n```\n\n~~~no_run,edition2021\n# hidden\n[P]\n~~~";
+    fn fences_and_headings_are_kept_as_written() {
+        let text = "Use it:\n\n# Examples\n```no_run\n# use k::P;\nlet p = [P];\n```\n~~~text\n[P]: P\n~~~\n```{rs:auto-function} f\n:no-members:\n```\nMore\n\n    [`x`]";
+        let (out, nodes) = cleaned(text);
+        assert_eq!(out.text, text);
+        assert!(nodes.is_empty(), "{nodes:?}");
+        // An unclosed fence runs to the end.
+        let text = "```\n[P]\n\n[P]";
+        assert_eq!(cleaned(text).0.text, text);
+    }
+
+    #[test]
+    fn links_in_directive_fences() {
+        let text = "~~~~{note} On [`P`]\nSee [`P`].\n\n```\n[`P`]\n```\n\nAnd [q].\n\n[q]: crate::P\n~~~~\n[`P`]\n```\n[`P`]\n```";
         let (out, nodes) = cleaned(text);
         let t = placeholder;
         assert_eq!(
             out.text,
-            format!("Use it:\n\n{}\n\n{}\n\n{}", t(0), t(1), t(2))
+            format!(
+                "~~~~{{note}} On {}\nSee {}.\n\n```\n[`P`]\n```\n\nAnd {}.\n\n~~~~\n{}\n```\n[`P`]\n```",
+                t(0),
+                t(1),
+                t(2),
+                t(3)
+            )
         );
-        let code = |language: &str, code: &str| DocNode::CodeBlock {
-            language: Some(language.into()),
-            code: code.into(),
-        };
-        assert_eq!(
-            nodes[0].node,
-            code("rust", "let p = P::new();\n# not hidden")
-        );
-        assert_eq!(nodes[1].node, code("text", "# shown"));
-        assert_eq!(nodes[2].node, code("rust", "[P]"));
-        assert!(nodes[0].original.starts_with("```\n# use k::P;"));
-        assert!(nodes[0].original.ends_with("\n```"));
+        assert_eq!(nodes.len(), 4);
+        // A directive holding code is code.
+        for name in ["code-block", "code", "literalinclude"] {
+            let text = format!("```{{{name}}} rust\n[`P`]\n[q]: crate::P\n```");
+            assert_eq!(cleaned(&text).0.text, text);
+        }
+        // Without a closing fence for the inner block, the outer's is not
+        // taken for it.
+        let (_, nodes) = cleaned("```{note}\n~~~{tip}\n[P]\n~~~\n[P]\n```\n[P]");
+        assert_eq!(nodes.len(), 3);
     }
 
     #[test]
-    fn a_block_gets_blank_lines_around_its_token() {
-        let (out, nodes) = cleaned("Text\n```\ncode\n```\nMore");
-        assert_eq!(out.text, format!("Text\n\n{}\n\nMore", placeholder(0)));
-        assert_eq!(nodes.len(), 1);
-        // An unclosed fence runs to the end.
-        let (out, nodes) = cleaned("```\nrun on");
-        assert_eq!(out.text, placeholder(0));
+    fn code_blocks_are_rust_without_hidden_lines() {
+        let block = |language: Option<&str>, info: Option<&str>| {
+            let mut block = CodeBlock {
+                language: language.map(str::to_owned),
+                info: info.map(str::to_owned),
+                value: "# use k::P;\nlet p = P::new();\n## y\n#\n#[test]".to_owned(),
+                ..CodeBlock::default()
+            };
+            code_block(&mut block);
+            (block.language, block.info, block.value)
+        };
+        let rust = (
+            Some("rust".to_owned()),
+            None,
+            "let p = P::new();\n# y\n#[test]".to_owned(),
+        );
+        assert_eq!(block(None, None), rust);
+        assert_eq!(block(Some("no_run"), None), rust);
+        assert_eq!(block(Some("rust,should_panic"), None), rust);
+        assert_eq!(block(Some("rust"), Some("ignore edition2021")), rust);
+        for other in ["text", "toml", "sh"] {
+            let (language, _, value) = block(Some(other), None);
+            assert_eq!(language.as_deref(), Some(other));
+            assert!(value.starts_with("# use") && value.contains("## y"));
+        }
         assert_eq!(
-            nodes[0].node,
-            DocNode::CodeBlock {
-                language: Some("rust".into()),
-                code: "run on".into()
-            }
+            block(Some("rust"), Some("title=\"x\"")).1.as_deref(),
+            Some("title=\"x\"")
         );
     }
 
