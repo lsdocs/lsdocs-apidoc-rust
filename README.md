@@ -15,6 +15,26 @@ it with `rustup toolchain install nightly-2026-11-14 --profile minimal`
 The plugin's settings and output are described in the lsdocs
 documentation (https://lsdocs.github.io, "apidoc-rust").
 
+## Groups
+
+A doc comment tags its item with a group:
+
+```rust
+/// Converts to pixels.
+///
+/// :group: helpers
+pub fn to_px(mm: f64) -> f64
+```
+
+`rs:auto-group` places the items of a group on a page. In a module's own
+doc comment it places those among the module's members, so the comment can
+lay them out under its headings; members it places are not listed again.
+The setting `groups` gives items without a tag their groups, by pattern:
+
+```toml
+groups = { helpers = ["shapes::to_*"] }
+```
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-rust` executable is

@@ -49,6 +49,8 @@
 //!   rustdoc pages (the standard library's, or docs.rs). Code blocks are
 //!   Rust unless they say otherwise, without their hidden (`# `) lines. A
 //!   re-export's note is a paragraph.
+//! - **Groups:** `:group: name` on a line of its own in a doc comment puts
+//!   the item in a group, which `rs:auto-group` places.
 //! - **The `rs` domain:** a describe directive (`rs:struct`) and an
 //!   auto directive (`rs:auto-struct`) for each of `module`, `struct`,
 //!   `enum`, `variant`, `union`, `trait`, `function`, `method`, `field`,
