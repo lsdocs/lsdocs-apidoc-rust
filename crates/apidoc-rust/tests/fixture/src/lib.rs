@@ -173,3 +173,29 @@ unsafe extern "C" {
     /// Something foreign.
     pub type Opaque;
 }
+
+/// Lengths.
+///
+/// # Helpers
+///
+/// ```{rs:auto-function} to_px
+/// ```
+///
+/// # Units
+///
+/// ```{rs:auto-group} units
+/// ```
+pub mod layout {
+    /// Pixels.
+    ///
+    /// :group: units
+    pub struct Px;
+
+    /// Another one.
+    pub fn other() {}
+
+    /// To pixels.
+    pub fn to_px() -> Px {
+        Px
+    }
+}
