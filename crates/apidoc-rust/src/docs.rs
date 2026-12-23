@@ -146,6 +146,15 @@ enum Line {
     Code,
 }
 
+/// The directives whose content is code.
+const CODE_DIRECTIVES: [&str; 5] = [
+    "code-block",
+    "code",
+    "code-cell",
+    "sourcecode",
+    "literalinclude",
+];
+
 fn line_kinds(lines: &[(usize, &str)]) -> Vec<Line> {
     // The directives open around the line, and the code block it is in.
     let mut directives: Vec<(char, usize)> = Vec::new();
@@ -166,7 +175,12 @@ fn line_kinds(lines: &[(usize, &str)]) -> Vec<Line> {
             let Some(open) = fence(line) else {
                 return Line::Prose;
             };
-            if line.trim_start()[open.1..].trim_start().starts_with('{') {
+            let info = line.trim_start()[open.1..].trim_start();
+            let directive = info
+                .strip_prefix('{')
+                .and_then(|rest| rest.split('}').next())
+                .is_some_and(|name| !CODE_DIRECTIVES.contains(&name.trim()));
+            if directive {
                 directives.push(open);
                 return Line::Directive;
             }
@@ -572,13 +586,13 @@ mod tests {
 
     #[test]
     fn links_in_directive_fences() {
-        let text = "````{note} On [`P`]\nSee [`P`].\n\n```\n[`P`]\n```\n\nAnd [q].\n\n[q]: crate::P\n````\n[`P`]\n```\n[`P`]\n```";
+        let text = "~~~~{note} On [`P`]\nSee [`P`].\n\n```\n[`P`]\n```\n\nAnd [q].\n\n[q]: crate::P\n~~~~\n[`P`]\n```\n[`P`]\n```";
         let (out, nodes) = cleaned(text);
         let t = placeholder;
         assert_eq!(
             out.text,
             format!(
-                "````{{note}} On {}\nSee {}.\n\n```\n[`P`]\n```\n\nAnd {}.\n\n````\n{}\n```\n[`P`]\n```",
+                "~~~~{{note}} On {}\nSee {}.\n\n```\n[`P`]\n```\n\nAnd {}.\n\n~~~~\n{}\n```\n[`P`]\n```",
                 t(0),
                 t(1),
                 t(2),
@@ -586,6 +600,11 @@ mod tests {
             )
         );
         assert_eq!(nodes.len(), 4);
+        // A directive holding code is code.
+        for name in ["code-block", "code", "literalinclude"] {
+            let text = format!("```{{{name}}} rust\n[`P`]\n[q]: crate::P\n```");
+            assert_eq!(cleaned(&text).0.text, text);
+        }
         // Without a closing fence for the inner block, the outer's is not
         // taken for it.
         let (_, nodes) = cleaned("```{note}\n~~~{tip}\n[P]\n~~~\n[P]\n```\n[P]");
