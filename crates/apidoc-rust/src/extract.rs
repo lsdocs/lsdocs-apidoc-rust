@@ -133,6 +133,13 @@ fn rewrite(
             note,
         ));
     }
+    // rustdoc resolves no links in a deprecation note.
+    if let Some(note) = &mut item.deprecated {
+        *note = docs::clean(note, &mut nodes, &|dest| {
+            (!dest.contains("://")).then_some(Target::Text)
+        })
+        .text;
+    }
     for (title, added) in extracted.sections.get(&item.path).into_iter().flatten() {
         let added = docs::clean(added, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {

@@ -255,7 +255,7 @@ fn extracts_a_crate() {
     );
     assert_eq!(
         find(items, "geo::old").deprecated.as_deref(),
-        Some("Since 0.2.0: use `total`")
+        Some("Since 0.2.0: use `total`, see [why](https://x.test)")
     );
     assert_eq!(docs(items, "geo::old"), "Old.");
     let location = find(items, "geo::shapes::Circle").location.clone().unwrap();

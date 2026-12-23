@@ -155,7 +155,7 @@ pub unsafe extern "C" fn raw(ptr: *const u8, len: usize) -> i32 {
 pub async fn later() {}
 
 /// Old.
-#[deprecated(since = "0.2.0", note = "use `total`")]
+#[deprecated(since = "0.2.0", note = "use [`total`], see [why](https://x.test)")]
 pub fn old() {}
 
 /// Makes a point.
