@@ -133,10 +133,12 @@ fn rewrite(
             note,
         ));
     }
-    // rustdoc resolves no links in a deprecation note.
+    // rustdoc resolves no links in a deprecation note: they are their text.
+    // Other brackets (`v[i]`) are not links.
     if let Some(note) = &mut item.deprecated {
         *note = docs::clean(note, &mut nodes, &|dest| {
-            (!dest.contains("://")).then_some(Target::Text)
+            let written = dest.starts_with('`') || note.contains(&format!("]({dest})"));
+            (written && !dest.contains("://")).then_some(Target::Text)
         })
         .text;
     }

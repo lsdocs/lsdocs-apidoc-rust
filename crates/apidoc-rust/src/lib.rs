@@ -46,8 +46,9 @@
 //!   and a fenced directive a directive. An intra-doc link to an item
 //!   documented by the plugin (in any of its crates) is a reference to it
 //!   (an `rs:obj` role); one to another crate's item, a link to its
-//!   rustdoc pages (the standard library's, or docs.rs). Code blocks are
-//!   Rust unless they say otherwise, without their hidden (`# `) lines. A
+//!   rustdoc pages (the standard library's, or docs.rs). Fenced code
+//!   blocks are Rust unless they say otherwise, without their hidden
+//!   (`# `) lines; a `code-block` directive's code is shown as written. A
 //!   re-export's note is a paragraph.
 //! - **Groups:** `:group: name` on a line of its own in a doc comment puts
 //!   the item in a group, which `rs:auto-group` places.

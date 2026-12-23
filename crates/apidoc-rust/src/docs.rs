@@ -49,7 +49,7 @@ pub(crate) struct Cleaned {
 /// as written (a key of rustdoc's `links`), to what it stands for; `None`
 /// if rustdoc did not resolve it (a URL, say), which leaves the link as
 /// written. Code blocks are copied; a fence holding a directive
-/// (```` ```{note} ````) is not one, and its content is prose.
+/// (```` ```{seealso} ````) is not one, and its content is prose.
 pub(crate) fn clean(
     text: &str,
     nodes: &mut Vec<RecordedNode>,
