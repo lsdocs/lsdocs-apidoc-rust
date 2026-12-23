@@ -781,15 +781,22 @@ impl Walker<'_> {
         item.visibility = vis;
         item.docs.clone_from(&source.docs);
         item.location = self.location(source);
-        if let Some(deprecation) = &source.deprecation
-            && !matches!(source.inner, ItemEnum::StructField(_))
-        {
+        if let Some(deprecation) = &source.deprecation {
             item.deprecated = Some(match (&deprecation.since, &deprecation.note) {
                 (Some(since), Some(note)) => format!("Since {since}: {note}"),
                 (Some(since), None) => format!("Since {since}."),
                 (None, Some(note)) => note.clone(),
                 (None, None) => String::new(),
             });
+        }
+        // A field has its struct's deprecation if it has none of its own:
+        // said once.
+        for field in item
+            .members
+            .iter_mut()
+            .filter(|m| m.kind == ItemKind::Field && m.deprecated == item.deprecated)
+        {
+            field.deprecated = None;
         }
         self.documented.entry(*id).or_insert_with(|| full.clone());
         self.ids.insert(full, *id);

@@ -48,8 +48,9 @@
 //!   (an `rs:obj` role); one to another crate's item, a link to its
 //!   rustdoc pages (the standard library's, or docs.rs). Fenced code
 //!   blocks are Rust unless they say otherwise, without their hidden
-//!   (`# `) lines; a `code-block` directive's code is shown as written. A
-//!   re-export's note is a paragraph.
+//!   (`# `) lines, those written as `code-block` directives too
+//!   (whose `emphasize-lines` counts the lines shown). A re-export's note
+//!   is a paragraph.
 //! - **Groups:** `:group: name` on a line of its own in a doc comment puts
 //!   the item in a group, which `rs:auto-group` places.
 //! - **The `rs` domain:** a describe directive (`rs:struct`) and an

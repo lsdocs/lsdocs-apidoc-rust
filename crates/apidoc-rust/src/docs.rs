@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use lsdocs_apidoc::docstring::{closes, fence};
+use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
 use lsdocs_apidoc::{DocNode, DocSpan, RecordedNode, placeholder};
 use lsdocs_plugin_sdk::doctree::CodeBlock;
 
@@ -107,7 +107,10 @@ pub(crate) fn clean(
         let prose = match kinds[i] {
             Line::Prose => 0,
             Line::Code => run.len(),
-            Line::Directive => run.len() - run.trim_start().trim_start_matches(['`', '~']).len(),
+            Line::Directive => {
+                let fence = run[list_content(run)..].trim_start();
+                run.len() - fence.trim_start_matches(['`', '~']).len()
+            }
         };
         b.copy(&run[..prose], start);
         links(&run[prose..], start + prose, &definitions, resolve, &mut b);
@@ -155,27 +158,53 @@ const CODE_DIRECTIVES: [&str; 5] = [
     "literalinclude",
 ];
 
+/// A fence that opened a block: its character and length, and where on its
+/// line the content of the list item starting there begins (0 if none
+/// does).
+type Opened = ((char, usize), usize);
+
+/// Whether `line` closes the block `open` opened. In a list item, the
+/// closing fence is indented as the item's content is.
+fn closes_block((fence, content): Opened, line: &str) -> bool {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    closes(fence, &line[indent.min(content)..])
+}
+
 fn line_kinds(lines: &[(usize, &str)]) -> Vec<Line> {
     // The directives open around the line, and the code block it is in.
-    let mut directives: Vec<(char, usize)> = Vec::new();
-    let mut code: Option<(char, usize)> = None;
+    let mut directives: Vec<Opened> = Vec::new();
+    let mut code: Option<Opened> = None;
     lines
         .iter()
         .map(|&(_, line)| {
+            // The end of a list item ends the blocks that started it, and
+            // what is in them.
+            if let Some(at) = directives.iter().position(|o| leaves_item(o.1, line)) {
+                directives.truncate(at);
+                code = None;
+            }
+            if code.is_some_and(|open| leaves_item(open.1, line)) {
+                code = None;
+            }
             if let Some(open) = code {
-                if closes(open, line) {
+                if closes_block(open, line) {
                     code = None;
                 }
                 return Line::Code;
             }
-            if let Some(at) = directives.iter().rposition(|&open| closes(open, line)) {
+            if let Some(at) = directives
+                .iter()
+                .rposition(|&open| closes_block(open, line))
+            {
                 directives.truncate(at);
                 return Line::Code;
             }
-            let Some(open) = fence(line) else {
+            let content = list_content(line);
+            let Some(open) = fence(&line[content..]) else {
                 return Line::Prose;
             };
-            let info = line.trim_start()[open.1..].trim_start();
+            let info = line[content..].trim_start()[open.1..].trim_start();
+            let open = (open, content);
             let directive = info
                 .strip_prefix('{')
                 .and_then(|rest| rest.split('}').next())
@@ -293,8 +322,12 @@ fn to_u32(n: usize) -> u32 {
 /// Makes a code block Rust, without its hidden lines, if it is what
 /// rustdoc takes for Rust.
 pub(crate) fn code_block(block: &mut CodeBlock) {
-    let words = |part: &Option<String>| part.as_deref().is_none_or(is_rust);
-    if !words(&block.language) || !words(&block.info) {
+    let info = [block.language.as_deref(), block.info.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !is_rust(&without_comments(&info)) {
         return;
     }
     block.language = Some("rust".to_owned());
@@ -305,6 +338,22 @@ pub(crate) fn code_block(block: &mut CodeBlock) {
         .filter_map(shown_line)
         .collect::<Vec<_>>()
         .join("\n");
+}
+
+/// A code block's info string without its comments, which rustdoc allows in
+/// parentheses: `ignore (needs a network)`.
+fn without_comments(info: &str) -> String {
+    let mut out = String::new();
+    let mut rest = info;
+    while let Some((before, comment)) = rest.split_once('(') {
+        out.push_str(before);
+        out.push(' ');
+        let Some((_, after)) = comment.split_once(')') else {
+            return out;
+        };
+        rest = after;
+    }
+    out + rest
 }
 
 /// Whether a code block's info string makes it Rust, as rustdoc reads
@@ -612,6 +661,32 @@ mod tests {
     }
 
     #[test]
+    fn links_around_a_list_items_fences() {
+        let t = placeholder;
+        let text = "- ```text\n  [`P`]\n  ```\n\n[`P`]\n\n1. ~~~{note} On [`P`]\n   See [`P`].\n   ~~~\n\n- a\n\n  - ~~~\n    [`P`]\n    ~~~\n\n[`P`]";
+        let (out, nodes) = cleaned(text);
+        assert_eq!(nodes.len(), 4, "{}", out.text);
+        assert_eq!(
+            out.text,
+            format!(
+                "- ```text\n  [`P`]\n  ```\n\n{}\n\n1. ~~~{{note}} On {}\n   See {}.\n   ~~~\n\n- a\n\n  - ~~~\n    [`P`]\n    ~~~\n\n{}",
+                t(0),
+                t(1),
+                t(2),
+                t(3)
+            )
+        );
+    }
+
+    #[test]
+    fn unclosed_blocks_end_with_their_list_item() {
+        for block in ["- ```text\n  [`P`]", "- ```{note}\n  ~~~\n  [`P`]"] {
+            let (out, nodes) = cleaned(&format!("{block}\n\n[`P`]\n\n```\n[`P`]\n```\n[`P`]"));
+            assert_eq!(nodes.len(), 2, "{}", out.text);
+        }
+    }
+
+    #[test]
     fn code_blocks_are_rust_without_hidden_lines() {
         let block = |language: Option<&str>, info: Option<&str>| {
             let mut block = CodeBlock {
@@ -632,6 +707,13 @@ mod tests {
         assert_eq!(block(Some("no_run"), None), rust);
         assert_eq!(block(Some("rust,should_panic"), None), rust);
         assert_eq!(block(Some("rust"), Some("ignore edition2021")), rust);
+        // Text in parentheses is a comment.
+        assert_eq!(block(Some("ignore"), Some("(needs a network)")), rust);
+        assert_eq!(block(Some("no_run,(needs"), Some("sh)")), rust);
+        assert_eq!(
+            block(Some("sh"), Some("(needs a network)")).0.unwrap(),
+            "sh"
+        );
         for other in ["text", "toml", "sh"] {
             let (language, _, value) = block(Some(other), None);
             assert_eq!(language.as_deref(), Some(other));
