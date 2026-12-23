@@ -68,7 +68,11 @@ nightly-2026-11-14 --profile minimal`), or the `toolchain` setting's.
 - rustdoc reads a directive fenced with backticks (```` ```{seealso} ````)
   as code: it warns of the `{seealso}`, and an intra-doc link inside is a
   reference only if the same link is also written outside. Write it with
-  colons (`:::{seealso}`), which rustdoc reads as text. A role (`` {rs:struct}`Point` ``) works in both.
+  colons (`:::{seealso}`), which rustdoc reads as text. A role
+  (`` {rs:struct}`Point` ``) works in both.
+- So it reads a reStructuredText heading's `~~~` underline, and all after
+  it: with `doc_format = "rst"`, underline with another character, or
+  write roles.
 - A re-export's note names what it re-exports as text, without a link to
   it.
 - Progress counts the crates documented; cargo reports no total for the

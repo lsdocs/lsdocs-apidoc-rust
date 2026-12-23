@@ -73,24 +73,17 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
 /// where each item is documented: intra-doc links become nodes behind
 /// placeholders (roles to items documented in any of the crates, links to
 /// rustdoc pages for others), and the docs map follows. `root` is the
-/// project directory, which the items' files are relative to; `fences`
-/// says whether the doc comments in a file (of the crate with this index)
-/// are in markup with fenced code.
-pub(crate) fn finish(
-    crates: Vec<(Crate, Extracted)>,
-    root: &Path,
-    fences: &dyn Fn(usize, &str) -> bool,
-) -> Vec<Item> {
+/// project directory, which the items' files are relative to.
+pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> {
     let names: HashSet<&str> = crates
         .iter()
         .filter_map(|(_, e)| e.root.path.first().map(String::as_str))
         .collect();
     let mut sources = Sources::new(root);
     let mut out = Vec::new();
-    for (n, (krate, extracted)) in crates.iter().enumerate() {
+    for (krate, extracted) in &crates {
         let mut root = extracted.root.clone();
-        let fences = |file: &str| fences(n, file);
-        rewrite(&mut root, krate, extracted, &names, &mut sources, &fences);
+        rewrite(&mut root, krate, extracted, &names, &mut sources);
         out.push(root);
     }
     out
@@ -102,9 +95,7 @@ fn rewrite(
     extracted: &Extracted,
     names: &HashSet<&str>,
     sources: &mut Sources,
-    fences: &dyn Fn(&str) -> bool,
 ) {
-    let fenced = item.location.as_ref().is_none_or(|l| fences(&l.file));
     let links = extracted
         .ids
         .get(&item.path)
@@ -123,7 +114,7 @@ fn rewrite(
     let mut text = String::new();
     let mut map = Vec::new();
     if let Some(original) = &original {
-        let cleaned = docs::clean(original, fenced, &mut nodes, &resolve);
+        let cleaned = docs::clean(original, &mut nodes, &resolve);
         if !line_starts.is_empty() {
             map = docs::through(
                 &cleaned.segments,
@@ -145,14 +136,14 @@ fn rewrite(
     // rustdoc resolves no links in a deprecation note: they are their text.
     // Other brackets (`v[i]`) are not links.
     if let Some(note) = &mut item.deprecated {
-        *note = docs::clean(note, fenced, &mut nodes, &|dest| {
+        *note = docs::clean(note, &mut nodes, &|dest| {
             let written = dest.starts_with('`') || note.contains(&format!("]({dest})"));
             (written && !dest.contains("://")).then_some(Target::Text)
         })
         .text;
     }
     for (title, added) in extracted.sections.get(&item.path).into_iter().flatten() {
-        let added = docs::clean(added, fenced, &mut nodes, &|dest| {
+        let added = docs::clean(added, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {
                 Ok(n) => target(krate, extracted, names, &Id(n)),
                 Err(_) => Target::Text,
@@ -168,7 +159,7 @@ fn rewrite(
     }
     item.docs_nodes = nodes;
     for member in &mut item.members {
-        rewrite(member, krate, extracted, names, sources, fences);
+        rewrite(member, krate, extracted, names, sources);
     }
 }
 

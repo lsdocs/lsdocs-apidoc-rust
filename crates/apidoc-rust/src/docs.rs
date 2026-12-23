@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use lsdocs_apidoc::docstring::{closes, fence, list_content};
+use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
 use lsdocs_apidoc::{DocNode, DocSpan, RecordedNode, placeholder};
 use lsdocs_plugin_sdk::doctree::CodeBlock;
 
@@ -49,12 +49,9 @@ pub(crate) struct Cleaned {
 /// as written (a key of rustdoc's `links`), to what it stands for; `None`
 /// if rustdoc did not resolve it (a URL, say), which leaves the link as
 /// written. Code blocks are copied; a fence holding a directive
-/// (```` ```{seealso} ````) is not one, and its content is prose. `fences`
-/// is whether the markup has fenced code (reStructuredText has not: `~~~`
-/// underlines a heading in it).
+/// (```` ```{seealso} ````) is not one, and its content is prose.
 pub(crate) fn clean(
     text: &str,
-    fences: bool,
     nodes: &mut Vec<RecordedNode>,
     resolve: &dyn Fn(&str) -> Option<Target>,
 ) -> Cleaned {
@@ -66,11 +63,7 @@ pub(crate) fn clean(
             Some((start, line))
         })
         .collect();
-    let kinds = if fences {
-        line_kinds(&lines)
-    } else {
-        vec![Line::Prose; lines.len()]
-    };
+    let kinds = line_kinds(&lines);
     // Link reference definitions whose destination rustdoc resolved go;
     // their labels map to the destinations.
     let mut definitions: HashMap<String, String> = HashMap::new();
@@ -184,6 +177,15 @@ fn line_kinds(lines: &[(usize, &str)]) -> Vec<Line> {
     lines
         .iter()
         .map(|&(_, line)| {
+            // The end of a list item ends the blocks that started it, and
+            // what is in them.
+            if let Some(at) = directives.iter().position(|o| leaves_item(o.1, line)) {
+                directives.truncate(at);
+                code = None;
+            }
+            if code.is_some_and(|open| leaves_item(open.1, line)) {
+                code = None;
+            }
             if let Some(open) = code {
                 if closes_block(open, line) {
                     code = None;
@@ -578,16 +580,8 @@ mod tests {
 
     fn cleaned(text: &str) -> (Cleaned, Vec<RecordedNode>) {
         let mut nodes = Vec::new();
-        let out = clean(text, true, &mut nodes, &resolve);
+        let out = clean(text, &mut nodes, &resolve);
         (out, nodes)
-    }
-
-    #[test]
-    fn heading_underlines_open_no_code_without_fences() {
-        let text = "On [`P`]\n~~~~~~~~\n\nSee [`P`].";
-        let mut nodes = Vec::new();
-        clean(text, false, &mut nodes, &resolve);
-        assert_eq!(nodes.len(), 2);
     }
 
     #[test]
@@ -682,6 +676,14 @@ mod tests {
                 t(3)
             )
         );
+    }
+
+    #[test]
+    fn unclosed_blocks_end_with_their_list_item() {
+        for block in ["- ```text\n  [`P`]", "- ```{note}\n  ~~~\n  [`P`]"] {
+            let (out, nodes) = cleaned(&format!("{block}\n\n[`P`]\n\n```\n[`P`]\n```\n[`P`]"));
+            assert_eq!(nodes.len(), 2, "{}", out.text);
+        }
     }
 
     #[test]
