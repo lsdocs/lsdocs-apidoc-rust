@@ -65,9 +65,10 @@ nightly-2026-11-14 --profile minimal`), or the `toolchain` setting's.
 - A crate entry naming a `package` shares its path with the other entries
   of its workspace: the longest entry path holding a file sets its doc
   comment syntax, the first listed on a tie.
-- rustdoc reads a fenced directive (```` ```{seealso} ````) as code, so an
-  intra-doc link inside one is a reference only if the same link is also
-  written outside it. A role (`` {rs:struct}`Point` ``) always works.
+- rustdoc reads a directive fenced with backticks (```` ```{seealso} ````)
+  as code: it warns of the `{seealso}`, and an intra-doc link inside is a
+  reference only if the same link is also written outside. Write it with
+  colons (`:::{seealso}`), which rustdoc reads as text. A role (`` {rs:struct}`Point` ``) works in both.
 - A re-export's note names what it re-exports as text, without a link to
   it.
 - Progress counts the crates documented; cargo reports no total for the

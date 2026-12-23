@@ -31,3 +31,19 @@ impl Area for Square {
         self.0 * self.0
     }
 }
+
+#[deprecated(note = "use [`Square`]")]
+#[derive(Clone)]
+pub struct Shed {
+    pub width: f64,
+    #[deprecated(since = "0.3.0", note = "sheds are flat")]
+    pub height: f64,
+}
+
+/// Shows how.
+///
+/// ```{code-block}
+/// # use geo::shapes::demo;
+/// demo();
+/// ```
+pub fn demo() {}

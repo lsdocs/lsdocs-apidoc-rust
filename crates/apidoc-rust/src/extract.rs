@@ -73,17 +73,24 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
 /// where each item is documented: intra-doc links become nodes behind
 /// placeholders (roles to items documented in any of the crates, links to
 /// rustdoc pages for others), and the docs map follows. `root` is the
-/// project directory, which the items' files are relative to.
-pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> {
+/// project directory, which the items' files are relative to; `fences`
+/// says whether the doc comments in a file (of the crate with this index)
+/// are in markup with fenced code.
+pub(crate) fn finish(
+    crates: Vec<(Crate, Extracted)>,
+    root: &Path,
+    fences: &dyn Fn(usize, &str) -> bool,
+) -> Vec<Item> {
     let names: HashSet<&str> = crates
         .iter()
         .filter_map(|(_, e)| e.root.path.first().map(String::as_str))
         .collect();
     let mut sources = Sources::new(root);
     let mut out = Vec::new();
-    for (krate, extracted) in &crates {
+    for (n, (krate, extracted)) in crates.iter().enumerate() {
         let mut root = extracted.root.clone();
-        rewrite(&mut root, krate, extracted, &names, &mut sources);
+        let fences = |file: &str| fences(n, file);
+        rewrite(&mut root, krate, extracted, &names, &mut sources, &fences);
         out.push(root);
     }
     out
@@ -95,7 +102,9 @@ fn rewrite(
     extracted: &Extracted,
     names: &HashSet<&str>,
     sources: &mut Sources,
+    fences: &dyn Fn(&str) -> bool,
 ) {
+    let fenced = item.location.as_ref().is_none_or(|l| fences(&l.file));
     let links = extracted
         .ids
         .get(&item.path)
@@ -114,7 +123,7 @@ fn rewrite(
     let mut text = String::new();
     let mut map = Vec::new();
     if let Some(original) = &original {
-        let cleaned = docs::clean(original, &mut nodes, &resolve);
+        let cleaned = docs::clean(original, fenced, &mut nodes, &resolve);
         if !line_starts.is_empty() {
             map = docs::through(
                 &cleaned.segments,
@@ -136,14 +145,14 @@ fn rewrite(
     // rustdoc resolves no links in a deprecation note: they are their text.
     // Other brackets (`v[i]`) are not links.
     if let Some(note) = &mut item.deprecated {
-        *note = docs::clean(note, &mut nodes, &|dest| {
+        *note = docs::clean(note, fenced, &mut nodes, &|dest| {
             let written = dest.starts_with('`') || note.contains(&format!("]({dest})"));
             (written && !dest.contains("://")).then_some(Target::Text)
         })
         .text;
     }
     for (title, added) in extracted.sections.get(&item.path).into_iter().flatten() {
-        let added = docs::clean(added, &mut nodes, &|dest| {
+        let added = docs::clean(added, fenced, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {
                 Ok(n) => target(krate, extracted, names, &Id(n)),
                 Err(_) => Target::Text,
@@ -159,7 +168,7 @@ fn rewrite(
     }
     item.docs_nodes = nodes;
     for member in &mut item.members {
-        rewrite(member, krate, extracted, names, sources);
+        rewrite(member, krate, extracted, names, sources, fences);
     }
 }
 
@@ -781,15 +790,22 @@ impl Walker<'_> {
         item.visibility = vis;
         item.docs.clone_from(&source.docs);
         item.location = self.location(source);
-        if let Some(deprecation) = &source.deprecation
-            && !matches!(source.inner, ItemEnum::StructField(_))
-        {
+        if let Some(deprecation) = &source.deprecation {
             item.deprecated = Some(match (&deprecation.since, &deprecation.note) {
                 (Some(since), Some(note)) => format!("Since {since}: {note}"),
                 (Some(since), None) => format!("Since {since}."),
                 (None, Some(note)) => note.clone(),
                 (None, None) => String::new(),
             });
+        }
+        // A field has its struct's deprecation if it has none of its own:
+        // said once.
+        for field in item
+            .members
+            .iter_mut()
+            .filter(|m| m.kind == ItemKind::Field && m.deprecated == item.deprecated)
+        {
+            field.deprecated = None;
         }
         self.documented.entry(*id).or_insert_with(|| full.clone());
         self.ids.insert(full, *id);

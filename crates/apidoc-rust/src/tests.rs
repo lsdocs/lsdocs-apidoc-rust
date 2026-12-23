@@ -264,13 +264,38 @@ fn extracts_a_crate() {
 }
 
 #[test]
+fn undocumented_struct_with_deprecated_fields() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let shed = find(&found.items, "geo::shapes::Shed");
+    assert!(shed.docs.is_none());
+    // The traits it implements link all the same.
+    assert_eq!(
+        shed.sections,
+        [(
+            "Trait implementations".to_owned(),
+            format!("- {}", placeholder(0))
+        )]
+    );
+    assert!(matches!(
+        &shed.docs_nodes[0].node,
+        DocNode::Link { title: Some(title), .. } if title == "Clone"
+    ));
+    assert_eq!(shed.deprecated.as_deref(), Some("use `Square`"));
+    // rustdoc gives the struct's own deprecation to its fields too.
+    let of = |name: &str| {
+        let field = shed.members.iter().find(|m| m.name() == name).unwrap();
+        field.deprecated.as_deref()
+    };
+    assert_eq!(of("width"), None);
+    assert_eq!(of("height"), Some("Since 0.3.0: sheds are flat"));
+}
+
+#[test]
 fn reads_json_files_and_checks_their_format() {
-    // The JSON the other tests had rustdoc write (written here if this
-    // test runs first).
+    // The JSON the other tests have rustdoc write. Cargo runs one at a
+    // time and writes it once: after this it is whole.
     let json = PathBuf::from(target_dir()).join("doc/geo.json");
-    if !json.exists() {
-        extract(json!({"crates": ["tests/fixture"]}));
-    }
+    extract(json!({"crates": ["tests/fixture"]}));
     let found = extract(json!({"crates": [json.to_string_lossy()]}));
     assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
     assert_eq!(found.files, [json.to_string_lossy().into_owned()]);
@@ -364,6 +389,18 @@ async fn documents_a_crate_with_references() {
         geo.descendants()
             .any(|n| matches!(n, Node::Admonition(a) if a.kind == "deprecated"))
     );
+}
+
+#[tokio::test]
+async fn code_directives_are_rust_without_hidden_lines() {
+    let out = run_page("```{rs:auto-function} geo::shapes::demo\n```\n").await;
+    let block = out[0].0.descendants().find_map(|n| match n {
+        Node::Directive(d) if d.name == "code-block" => Some(d),
+        _ => None,
+    });
+    let block = block.unwrap();
+    assert_eq!(block.argument.as_deref(), Some("rust"));
+    assert_eq!(block.content.as_deref().unwrap().trim_end(), "demo();");
 }
 
 #[test]

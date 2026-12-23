@@ -48,7 +48,7 @@
 //!   (an `rs:obj` role); one to another crate's item, a link to its
 //!   rustdoc pages (the standard library's, or docs.rs). Fenced code
 //!   blocks are Rust unless they say otherwise, without their hidden
-//!   (`# `) lines; a `code-block` directive's code is shown as written. A
+//!   (`# `) lines, those written as `code-block` directives too. A
 //!   re-export's note is a paragraph.
 //! - **Groups:** `:group: name` on a line of its own in a doc comment puts
 //!   the item in a group, which `rs:auto-group` places.
@@ -87,7 +87,7 @@ use std::path::Path;
 
 use lsdocs_apidoc::{Item, ItemKind};
 use lsdocs_apidoc_plugin::{
-    Alias, Construct, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary,
+    Alias, Construct, DocFormats, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary,
 };
 use lsdocs_plugin_sdk::Plugin;
 use lsdocs_plugin_sdk::doctree::CodeBlock;
@@ -235,7 +235,13 @@ impl Language for Rust {
         }
         files.sort();
         files.dedup();
-        let mut items = extract::finish(crates, root);
+        let formats = DocFormats::read(options, self);
+        // As `hold` ties the items to the entries.
+        let fences = |n: usize, file: &str| {
+            let is_held = held.iter().any(|path| cargo::inside(path, file));
+            formats.of(if is_held { file } else { &entry_paths[n] }) != "rst"
+        };
+        let mut items = extract::finish(crates, root, &fences);
         for (item, entry) in items.iter_mut().zip(&entry_paths) {
             hold(item, &held, entry);
         }
