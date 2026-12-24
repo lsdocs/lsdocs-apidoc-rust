@@ -62,6 +62,32 @@ dialect-preset = "google"
 
 `:no-summary:` and `:with-members:` deviate from it on one directive.
 
+## Generated pages
+
+With the setting `pages`, the plugin makes the pages of the API:
+
+```toml
+crates = ["crates/geo"]
+
+[pages]
+root = "api"             # required: the directory of the pages
+split = "class"          # a page per module (default), class or item
+markup = "md"            # of the built-in templates, or "rst"
+# templates = "templates"  # a directory of your own Jinja templates
+exclude = ["geo::internal"]
+```
+
+The module `geo::shapes` is on `api/geo/shapes/index`, and with `split =
+"class"` the struct `geo::shapes::Circle` on `api/geo/shapes/Circle`.
+
+A template places items with the auto directives, `{{ auto(item) }}`; yours
+are files named for what a page is about, such as `module.md.jinja`,
+`class.md.jinja` or `item.md.jinja`. A pattern in `exclude` that fits a
+module leaves out the pages below it too.
+
+A page you write at the path of a generated one takes its place, and links
+to an item go to the written page that places it.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-rust` executable is

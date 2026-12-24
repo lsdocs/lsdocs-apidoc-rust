@@ -15,8 +15,8 @@ use lsdocs_plugin_sdk::doctree::CodeBlock;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     /// An item documented here (in any of the crates): a reference to it,
-    /// by its path.
-    Item(Vec<String>),
+    /// by its path and the role for its kind.
+    Item(Vec<String>, &'static str),
     /// A page elsewhere (another crate's rustdoc pages).
     Url(String),
     /// Known, but nowhere to link to (a private item): its text only.
@@ -438,10 +438,10 @@ fn links(
                         .collect::<Vec<_>>()
                         .join(" ");
                     match target {
-                        Target::Item(path) => b.node(
+                        Target::Item(path, role) => b.node(
                             DocNode::Role {
                                 domain: "rs".to_owned(),
-                                role: "obj".to_owned(),
+                                role: role.to_owned(),
                                 target: path.join("::"),
                                 title: Some(plain),
                             },
@@ -562,7 +562,7 @@ mod tests {
 
     fn resolve(dest: &str) -> Option<Target> {
         match dest.trim_matches('`') {
-            "P" | "crate::P" => Some(Target::Item(vec!["k".into(), "P".into()])),
+            "P" | "crate::P" => Some(Target::Item(vec!["k".into(), "P".into()], "struct")),
             "Vec" => Some(Target::Url("https://doc.test/Vec.html".into())),
             "Hidden" => Some(Target::Text),
             _ => None,
@@ -572,7 +572,7 @@ mod tests {
     fn role(target: &str, title: &str) -> DocNode {
         DocNode::Role {
             domain: "rs".into(),
-            role: "obj".into(),
+            role: "struct".into(),
             target: target.into(),
             title: Some(title.into()),
         }
