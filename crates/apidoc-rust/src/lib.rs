@@ -73,8 +73,9 @@
 //! Settings: `crates` (required), `toolchain` (default [`NIGHTLY`], one
 //! that writes the format this plugin reads; `""` runs cargo as found),
 //! `target_dir` (cargo's own by default), and those of the framework
-//! (`private`, `doc_format`, `doc_style`, `primary`, `groups`). The extraction is
-//! cached in the plugin's stash, keyed on the nightly's version.
+//! (`private`, `doc_format`, `doc_style`, `primary`, `groups`,
+//! `auto_directive_defaults`). The extraction is cached in the plugin's
+//! stash, keyed on the nightly's version.
 
 mod cargo;
 mod docs;
