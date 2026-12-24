@@ -14,8 +14,8 @@ use lsdocs_apidoc::{
     docs_map_of_lines,
 };
 use rustdoc_types::{
-    Crate, Id, Impl, ItemEnum, ItemKind as RdKind, StructKind, Type, VariantKind,
-    Visibility as RdVisibility,
+    Crate, GenericParamDefKind, Id, Impl, ItemEnum, ItemKind as RdKind, StructKind, Type,
+    VariantKind, Visibility as RdVisibility,
 };
 
 use crate::docs::{self, Target};
@@ -858,7 +858,7 @@ impl Walker<'_> {
     /// name: the later is `Stack<Square>::push`, so each has its own path.
     fn impls(&mut self, item: &mut Item, impls: &[Id]) {
         let mut traits: Vec<String> = Vec::new();
-        let mut taken: HashSet<String> = HashSet::new();
+        let mut taken: HashSet<Vec<String>> = HashSet::new();
         for id in impls {
             let Some(ItemEnum::Impl(imp)) = self.krate.index.get(id).map(|i| &i.inner) else {
                 continue;
@@ -869,25 +869,36 @@ impl Walker<'_> {
             match &imp.trait_ {
                 None => {
                     let mut own = item.path.clone();
-                    if let (Some(last), Some((_, arguments))) =
-                        (own.last_mut(), types::ty(&imp.for_).split_once('<'))
-                    {
-                        *last = format!("{last}<{arguments}");
+                    if let Some(last) = own.last_mut() {
+                        last.push_str(&self.arguments(&imp.for_));
                     }
-                    let mut names = Vec::new();
                     for id in &imp.items {
-                        let name = self.krate.index.get(id).and_then(|i| i.name.clone());
-                        let path = match &name {
-                            Some(name) if taken.contains(name) => &own,
-                            _ => &item.path,
+                        let Some(name) = self.krate.index.get(id).and_then(|i| i.name.clone())
+                        else {
+                            continue;
                         };
-                        let member = self.item(id, path, None);
-                        if member.is_some() {
-                            names.extend(name);
+                        let free = |path: &Vec<String>| {
+                            !taken
+                                .contains(&path.iter().chain([&name]).cloned().collect::<Vec<_>>())
+                        };
+                        // Arguments of one name from different modules are
+                        // numbered.
+                        let numbered = (2..).map(|n| {
+                            let mut path = own.clone();
+                            if let Some(last) = path.last_mut() {
+                                last.push_str(&format!("-{n}"));
+                            }
+                            path
+                        });
+                        let path = [item.path.clone(), own.clone()]
+                            .into_iter()
+                            .chain(numbered)
+                            .find(free);
+                        if let Some(member) = path.and_then(|path| self.item(id, &path, None)) {
+                            taken.insert(member.path.clone());
+                            item.members.push(member);
                         }
-                        item.members.extend(member);
                     }
-                    taken.extend(names);
                 }
                 Some(trait_) => {
                     item.bases.push(types::path(trait_));
@@ -897,6 +908,37 @@ impl Walker<'_> {
         }
         if !traits.is_empty() {
             self.add(item, "Trait implementations", &traits);
+        }
+    }
+
+    /// The generic arguments of the type an impl is for, `<Square, 2>`: the
+    /// defaults of its parameters if the impl leaves them out.
+    fn arguments(&self, for_: &Type) -> String {
+        if let Some((_, arguments)) = types::ty(for_).split_once('<') {
+            return format!("<{arguments}");
+        }
+        let Type::ResolvedPath(path) = for_ else {
+            return String::new();
+        };
+        let generics = match self.krate.index.get(&path.id).map(|i| &i.inner) {
+            Some(ItemEnum::Struct(s)) => &s.generics,
+            Some(ItemEnum::Enum(e)) => &e.generics,
+            Some(ItemEnum::Union(u)) => &u.generics,
+            _ => return String::new(),
+        };
+        let defaults: Vec<String> = generics
+            .params
+            .iter()
+            .filter_map(|p| match &p.kind {
+                GenericParamDefKind::Type { default, .. } => default.as_ref().map(types::ty),
+                GenericParamDefKind::Const { default, .. } => default.clone(),
+                GenericParamDefKind::Lifetime { .. } => None,
+            })
+            .collect();
+        if defaults.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", defaults.join(", "))
         }
     }
 

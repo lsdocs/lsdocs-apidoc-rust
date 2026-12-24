@@ -78,3 +78,38 @@ impl<S, const N: usize> Stack<S, N> {
         self.top.as_ref()
     }
 }
+
+/// A box, for circles unless said otherwise.
+pub struct Crate<S = Circle>(S);
+
+impl Crate<Square> {
+    /// Holds a [`Square`].
+    pub fn hold(&self) {}
+}
+
+impl Crate {
+    /// Holds a [`Circle`].
+    pub fn hold(&self) {}
+}
+
+/// Shapes of a kind each.
+pub mod one {
+    /// A kind.
+    pub struct Kind;
+}
+
+/// Shapes of another kind.
+pub mod two {
+    /// A kind.
+    pub struct Kind;
+}
+
+impl Crate<one::Kind> {
+    /// Holds a [`one::Kind`].
+    pub fn hold(&self) {}
+}
+
+impl Crate<two::Kind> {
+    /// Holds a [`two::Kind`].
+    pub fn hold(&self) {}
+}

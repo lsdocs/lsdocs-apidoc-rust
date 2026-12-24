@@ -1158,3 +1158,26 @@ async fn methods_of_one_name_have_names_of_their_own() {
         assert!(html.contains(&format!("#{id}\"")), "{id}");
     }
 }
+
+/// Also where the impl leaves out the arguments, or two are for types of
+/// one name.
+#[test]
+fn every_method_of_one_name_has_its_own() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let members = &find(&found.items, "geo::shapes::Crate").members;
+    let found: Vec<(String, &str)> = members
+        .iter()
+        .map(|m| match &m.docs_nodes[0].node {
+            DocNode::Role { target, .. } => (m.qualified("::"), target.as_str()),
+            node => panic!("{node:?}"),
+        })
+        .collect();
+    let expected = [
+        ("geo::shapes::Crate::hold", "geo::shapes::Square"),
+        ("geo::shapes::Crate<Circle>::hold", "geo::shapes::Circle"),
+        ("geo::shapes::Crate<Kind>::hold", "geo::shapes::one::Kind"),
+        ("geo::shapes::Crate<Kind>-2::hold", "geo::shapes::two::Kind"),
+    ]
+    .map(|(name, link)| (name.to_owned(), link));
+    assert_eq!(found, expected);
+}
