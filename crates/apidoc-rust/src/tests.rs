@@ -718,7 +718,9 @@ fn declares_hooks() {
             "group": "boolean",
             "within": {"optional": {"list": "string"}},
             "scope": {"list": "string"},
-            "members": "boolean",
+            "members": {"optional": "boolean"},
+            "preset": "any",
+            "summary": {"optional": "boolean"},
             "span": "any"
         }}
     }});
@@ -732,6 +734,8 @@ fn declares_hooks() {
             "parsed": "any",
             "groups": "any",
             "laid_out": "any",
+            "names": "any",
+            "in_place": "any",
             "owners": "any"
         }}
     }});
@@ -771,7 +775,7 @@ fn declares_hooks() {
                 "id": "collect",
                 "scope": "document",
                 "stage": "generate",
-                "priority": 300,
+                "priority": 700,
                 "reads": describing,
                 "writes": [described, placed]
             },
@@ -779,6 +783,7 @@ fn declares_hooks() {
                 "id": "generate",
                 "scope": "project",
                 "stage": "generate",
+                "priority": 800,
                 "reads": [described, placed],
                 "writes": [index, link_targets, link_roles]
             },
