@@ -8,8 +8,8 @@
 //! the crate's documentation runs its build scripts and procedural macros,
 //! as `cargo doc` does. Documents the crates with the API framework
 //! (`lsdocs-apidoc-plugin`): it extracts and indexes the items, and serves
-//! them to the `rs` domain's directives and roles. No page is generated:
-//! pages place items with the auto directives.
+//! them to the `rs` domain's directives and roles. Pages place items with
+//! the auto directives; the setting `pages` generates some.
 //!
 //! ```toml
 //! [[plugins]]

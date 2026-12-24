@@ -175,7 +175,8 @@ fn rewrite(
 /// What rustdoc's item `id` is to a link.
 fn target(krate: &Crate, extracted: &Extracted, names: &HashSet<&str>, id: &Id) -> Target {
     if let Some(path) = extracted.documented.get(id) {
-        return Target::Item(path.clone());
+        let kind = krate.index.get(id).map(|i| i.inner.item_kind());
+        return Target::Item(path.clone(), role(kind));
     }
     let Some(summary) = krate.paths.get(id) else {
         return Target::Text;
@@ -187,11 +188,31 @@ fn target(krate: &Crate, extracted: &Extracted, names: &HashSet<&str>, id: &Id) 
         return Target::Text;
     };
     if names.contains(external.name.as_str()) {
-        return Target::Item(summary.path.clone());
+        return Target::Item(summary.path.clone(), role(Some(summary.kind)));
     }
     match url(external, &summary.path, &summary.kind) {
         Some(url) => Target::Url(url),
         None => Target::Text,
+    }
+}
+
+/// The role that names an item of `kind`: a struct's field and its method
+/// may have one name, and so may a module and a function.
+fn role(kind: Option<RdKind>) -> &'static str {
+    match kind {
+        Some(RdKind::Module) => "mod",
+        Some(RdKind::Struct) => "struct",
+        Some(RdKind::Enum) => "enum",
+        Some(RdKind::Union) => "union",
+        Some(RdKind::Trait | RdKind::TraitAlias) => "trait",
+        Some(RdKind::Function) => "fn",
+        Some(RdKind::StructField) => "field",
+        Some(RdKind::Variant) => "variant",
+        Some(RdKind::Static) => "static",
+        Some(RdKind::Constant | RdKind::AssocConst) => "const",
+        Some(RdKind::TypeAlias | RdKind::AssocType | RdKind::ExternType) => "type",
+        Some(RdKind::Macro | RdKind::ProcAttribute | RdKind::ProcDerive) => "macro",
+        _ => "obj",
     }
 }
 

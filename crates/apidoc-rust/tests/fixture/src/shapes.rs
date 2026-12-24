@@ -68,7 +68,8 @@ impl Stack<Square, 2> {
         self.shapes.push(shape);
     }
 
-    /// Only squares have it.
+    /// Only squares have it, unlike [`Stack::top()`] and the field
+    /// [`top`](field@Stack::top).
     pub fn flat(&self) {}
 }
 

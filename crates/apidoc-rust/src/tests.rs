@@ -175,7 +175,7 @@ fn extracts_a_crate() {
         norm.docs_nodes[0].node,
         DocNode::Role {
             domain: "rs".into(),
-            role: "obj".into(),
+            role: "const".into(),
             target: "geo::Point::ORIGIN".into(),
             title: Some("Point::ORIGIN".into())
         }
@@ -204,7 +204,7 @@ fn extracts_a_crate() {
         .collect();
     let role = |target: &str, title: &str| DocNode::Role {
         domain: "rs".into(),
-        role: "obj".into(),
+        role: "struct".into(),
         target: target.into(),
         title: Some(title.into()),
     };
@@ -558,6 +558,11 @@ async fn run_page(
 /// Runs the plugin's hooks on `page` (`guide.md`) and `crates`, with no
 /// diagnostics: the pages out and the collections written.
 async fn run_crates(crates: Value, page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
+    run_with(json!({"crates": crates}), page).await
+}
+
+/// [`run_crates`] with `settings`.
+async fn run_with(settings: Value, page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -567,7 +572,7 @@ async fn run_crates(crates: Value, page: &str) -> lsdocs_plugin_sdk::testing::Te
             },
             ..InitializeParams::default()
         },
-        with_target(json!({"crates": crates})),
+        with_target(settings),
     );
     let declared = declared_syntax(&plugin, &init);
     let (guide, diagnostics) =
@@ -721,7 +726,8 @@ fn declares_hooks() {
             "members": {"optional": "boolean"},
             "preset": "any",
             "summary": {"optional": "boolean"},
-            "span": "any"
+            "span": "any",
+            "generated": "boolean"
         }}
     }});
     let index = json!({"collection": {
@@ -736,6 +742,7 @@ fn declares_hooks() {
             "laid_out": "any",
             "names": "any",
             "in_place": "any",
+            "anchors": "any",
             "owners": "any"
         }}
     }});
@@ -771,6 +778,13 @@ fn declares_hooks() {
     assert_eq!(
         serde_json::to_value(&capabilities.hooks).unwrap(),
         json!([
+            {
+                "id": "pages",
+                "scope": "project",
+                "stage": "generate",
+                "reads": [],
+                "writes": [{"documents": {}}],
+            },
             {
                 "id": "collect",
                 "scope": "document",
@@ -888,7 +902,7 @@ fn intra_doc_link_becomes_a_role_node() {
         geo.docs_nodes[0].node,
         DocNode::Role {
             domain: "rs".into(),
-            role: "obj".into(),
+            role: "struct".into(),
             target: "geo::Point".into(),
             title: Some("Point".into())
         }
@@ -1150,6 +1164,7 @@ async fn methods_of_one_name_have_names_of_their_own() {
             "geo::shapes::Square",
             "geo::shapes::Circle",
             "geo::shapes::Square",
+            "geo::shapes::Stack::top",
             "geo::shapes::Shed",
         ]
     );
@@ -1185,4 +1200,44 @@ fn every_method_of_one_name_has_its_own() {
     ]
     .map(|(name, link)| (name.to_owned(), link));
     assert_eq!(found, expected);
+}
+
+/// A field and a method may have one name: a link names the kind.
+#[test]
+fn links_name_the_kind() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let flat = find(&found.items, "geo::shapes::Stack::flat");
+    let roles: Vec<(&str, &str)> = flat
+        .docs_nodes
+        .iter()
+        .filter_map(|n| match &n.node {
+            DocNode::Role { role, target, .. } => Some((role.as_str(), target.as_str())),
+            _ => None,
+        })
+        .collect();
+    let top = "geo::shapes::Stack::top";
+    assert_eq!(roles, [("fn", top), ("field", top)]);
+}
+
+#[tokio::test]
+async fn generates_pages() {
+    let settings = json!({
+        "crates": ["tests/fixture"], "pages": {"root": "api", "split": "class"},
+    });
+    let out = run_with(settings, "# Guide\n").await;
+    let sources: Vec<&str> = out
+        .documents
+        .iter()
+        .map(|(d, _)| d.source.as_str())
+        .collect();
+    for source in [
+        "api/index.md",
+        "api/geo/index.md",
+        "api/geo/Point.md",
+        "api/geo/shapes/index.md",
+        "api/geo/shapes/Stack.md",
+        "api/geo/shapes/one/Kind.md",
+    ] {
+        assert!(sources.contains(&source), "{source}: {sources:?}");
+    }
 }
