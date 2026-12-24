@@ -766,6 +766,18 @@ fn declares_hooks() {
             "domains": {"list": "string"}
         }}
     }});
+    let static_files = json!({"collection": {
+        "name": "static-files",
+        "shape": {"record": {"path": "output-path"}}
+    }});
+    let files = json!({"collection": {
+        "name": "files",
+        "shape": {"record": {
+            "path": "output-path",
+            "content": "file",
+            "base": {"optional": {"enum": ["outside"]}}
+        }}
+    }});
     let mut placing = describing.clone();
     placing.push(index.clone());
     let mut applying = vec![json!({"role": "rs:*"})];
@@ -773,6 +785,7 @@ fn declares_hooks() {
     applying.extend([
         json!({"node": "custom:api-item"}),
         json!({"node": "custom:api-scope"}),
+        json!({"node": "custom:api-mention"}),
         index.clone(),
     ]);
     assert_eq!(
@@ -799,7 +812,7 @@ fn declares_hooks() {
                 "stage": "generate",
                 "priority": 800,
                 "reads": [described, placed],
-                "writes": [index, link_targets, link_roles]
+                "writes": [index, link_targets, link_roles, static_files, files]
             },
             {
                 "id": "place",
@@ -819,7 +832,8 @@ fn declares_hooks() {
                     {"node": "pending_reference"},
                     {"node": "inline_code"},
                     {"node": "text"},
-                    {"node": "custom:api-scope"}
+                    {"node": "custom:api-scope"},
+                    {"node": "custom:api-mention"}
                 ]
             }
         ])
@@ -830,7 +844,8 @@ fn declares_hooks() {
         defines["nodes"],
         json!([
             {"name": "custom:api-item", "override": true},
-            {"name": "custom:api-scope", "override": true}
+            {"name": "custom:api-scope", "override": true},
+            {"name": "custom:api-mention", "override": true}
         ])
     );
 }
