@@ -28,6 +28,14 @@ const MAX_VALUE: usize = 80;
 /// Signatures longer than this put each parameter on its own line.
 const MAX_LINE: usize = 100;
 
+/// An item: its path, which items of other kinds may have too (a field and
+/// its getter), and its kind.
+type Key = (Vec<String>, ItemKind);
+
+fn key(item: &Item) -> Key {
+    (item.path.clone(), item.kind.clone())
+}
+
 /// One crate's items, before its doc comments are rewritten.
 pub(crate) struct Extracted {
     /// The crate's root module, everything inside.
@@ -36,13 +44,13 @@ pub(crate) struct Extracted {
     pub files: Vec<String>,
     /// Where each item was documented, by rustdoc id.
     documented: HashMap<Id, Vec<String>>,
-    /// The rustdoc id of each documented item, by path.
-    ids: HashMap<Vec<String>, Id>,
+    /// The rustdoc id of each documented item.
+    ids: HashMap<Key, Id>,
     /// The sections added after items' doc comments (trait
-    /// implementations, implementors), by path: titles and texts.
-    sections: HashMap<Vec<String>, Vec<(String, String)>>,
-    /// The re-export notes of items, by path.
-    notes: HashMap<Vec<String>, String>,
+    /// implementations, implementors): titles and texts.
+    sections: HashMap<Key, Vec<(String, String)>>,
+    /// The re-export notes of items.
+    notes: HashMap<Key, String>,
 }
 
 /// The crate's items.
@@ -96,9 +104,10 @@ fn rewrite(
     names: &HashSet<&str>,
     sources: &mut Sources,
 ) {
+    let key = key(item);
     let links = extracted
         .ids
-        .get(&item.path)
+        .get(&key)
         .and_then(|id| krate.index.get(id))
         .map(|i| &i.links);
     let resolve = |dest: &str| -> Option<Target> {
@@ -123,7 +132,7 @@ fn rewrite(
         }
         text = cleaned.text;
     }
-    if let Some(note) = extracted.notes.get(&item.path) {
+    if let Some(note) = extracted.notes.get(&key) {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
@@ -142,7 +151,7 @@ fn rewrite(
         })
         .text;
     }
-    for (title, added) in extracted.sections.get(&item.path).into_iter().flatten() {
+    for (title, added) in extracted.sections.get(&key).into_iter().flatten() {
         let added = docs::clean(added, &mut nodes, &|dest| {
             Some(match dest.parse::<u32>() {
                 Ok(n) => target(krate, extracted, names, &Id(n)),
@@ -244,9 +253,9 @@ struct Walker<'a> {
     /// Items public modules hold directly (not through a re-export).
     reachable: HashSet<Id>,
     documented: HashMap<Id, Vec<String>>,
-    ids: HashMap<Vec<String>, Id>,
-    sections: HashMap<Vec<String>, Vec<(String, String)>>,
-    notes: HashMap<Vec<String>, String>,
+    ids: HashMap<Key, Id>,
+    sections: HashMap<Key, Vec<(String, String)>>,
+    notes: HashMap<Key, String>,
     files: BTreeMap<String, ()>,
     /// Modules being inlined (glob re-exports), against cycles.
     inlining: Vec<Id>,
@@ -362,9 +371,9 @@ impl Walker<'_> {
                 .as_ref()
                 .map_or_else(|| u.source.clone(), |path| path.join("::"));
             self.notes
-                .insert(full.clone(), format!("Re-export of {shown}."));
+                .insert(key(&item), format!("Re-export of {shown}."));
         }
-        self.ids.insert(full, *id);
+        self.ids.insert(key(&item), *id);
         vec![item]
     }
 
@@ -636,7 +645,7 @@ impl Walker<'_> {
                         text.push_str(if f.has_body { " { ... }" } else { ";" });
                     }
                 }
-                self.implementors(&full, &t.implementations);
+                self.implementors(&item, &t.implementations);
                 item
             }
             ItemEnum::TraitAlias(t) => {
@@ -799,14 +808,14 @@ impl Walker<'_> {
             field.deprecated = None;
         }
         self.documented.entry(*id).or_insert_with(|| full.clone());
-        self.ids.insert(full, *id);
+        self.ids.insert(key(&item), *id);
         Some(item)
     }
 
     /// Adds a section after an item's doc comment.
-    fn add(&mut self, path: &[String], title: &str, lines: &[String]) {
+    fn add(&mut self, item: &Item, title: &str, lines: &[String]) {
         self.sections
-            .entry(path.to_vec())
+            .entry(key(item))
             .or_default()
             .push((title.to_owned(), lines.join("\n")));
     }
@@ -844,9 +853,12 @@ impl Walker<'_> {
     }
 
     /// A type's impls: inherent ones' items become its members; the traits
-    /// it implements are listed in its documentation.
+    /// it implements are listed in its documentation. Impls for different
+    /// arguments (`Stack<Circle>`, `Stack<Square>`) may have items of one
+    /// name: the later is `Stack<Square>::push`, so each has its own path.
     fn impls(&mut self, item: &mut Item, impls: &[Id]) {
         let mut traits: Vec<String> = Vec::new();
+        let mut taken: HashSet<String> = HashSet::new();
         for id in impls {
             let Some(ItemEnum::Impl(imp)) = self.krate.index.get(id).map(|i| &i.inner) else {
                 continue;
@@ -856,13 +868,26 @@ impl Walker<'_> {
             }
             match &imp.trait_ {
                 None => {
-                    let path = item.path.clone();
-                    let members: Vec<Item> = imp
-                        .items
-                        .iter()
-                        .filter_map(|i| self.item(i, &path, None))
-                        .collect();
-                    item.members.extend(members);
+                    let mut own = item.path.clone();
+                    if let (Some(last), Some((_, arguments))) =
+                        (own.last_mut(), types::ty(&imp.for_).split_once('<'))
+                    {
+                        *last = format!("{last}<{arguments}");
+                    }
+                    let mut names = Vec::new();
+                    for id in &imp.items {
+                        let name = self.krate.index.get(id).and_then(|i| i.name.clone());
+                        let path = match &name {
+                            Some(name) if taken.contains(name) => &own,
+                            _ => &item.path,
+                        };
+                        let member = self.item(id, path, None);
+                        if member.is_some() {
+                            names.extend(name);
+                        }
+                        item.members.extend(member);
+                    }
+                    taken.extend(names);
                 }
                 Some(trait_) => {
                     item.bases.push(types::path(trait_));
@@ -871,12 +896,12 @@ impl Walker<'_> {
             }
         }
         if !traits.is_empty() {
-            self.add(&item.path, "Trait implementations", &traits);
+            self.add(item, "Trait implementations", &traits);
         }
     }
 
     /// Lists the types implementing a trait in its documentation.
-    fn implementors(&mut self, path: &[String], impls: &[Id]) {
+    fn implementors(&mut self, item: &Item, impls: &[Id]) {
         let lines: Vec<String> = impls
             .iter()
             .filter_map(|id| match self.krate.index.get(id).map(|i| &i.inner) {
@@ -898,7 +923,7 @@ impl Walker<'_> {
             })
             .collect();
         if !lines.is_empty() {
-            self.add(path, "Implementors", &lines);
+            self.add(item, "Implementors", &lines);
         }
     }
 }

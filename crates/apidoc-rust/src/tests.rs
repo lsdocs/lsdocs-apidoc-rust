@@ -1112,3 +1112,49 @@ fn cancel_kills_cargo() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!alive, "the build script (pid {pid}) is still running");
 }
+
+/// Two impls of a type may each have a method of one name: the later is
+/// named by what its impl is for, so links reach both.
+#[tokio::test]
+async fn methods_of_one_name_have_names_of_their_own() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let stack = find(&found.items, "geo::shapes::Stack");
+    let names: Vec<String> = stack.members.iter().map(|m| m.qualified("::")).collect();
+    assert_eq!(
+        names,
+        [
+            "geo::shapes::Stack::top",
+            "geo::shapes::Stack::push",
+            "geo::shapes::Stack<Square, 2>::push",
+            "geo::shapes::Stack::flat",
+            "geo::shapes::Stack::top",
+        ]
+    );
+    // Each doc comment has its own links, also a field's and its getter's.
+    let links: Vec<&str> = stack
+        .members
+        .iter()
+        .filter_map(|m| match &m.docs_nodes.first()?.node {
+            DocNode::Role { target, .. } => Some(target.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "geo::shapes::Square",
+            "geo::shapes::Circle",
+            "geo::shapes::Square",
+            "geo::shapes::Shed",
+        ]
+    );
+    let page = "```{rs:auto-module} geo::shapes\n```\n\n{rs:method}`Stack::push` {rs:method}`Stack<Square, 2>::push`\n";
+    let out = run_page(page).await;
+    let html = format!("{:?}", out[0].0);
+    for name in ["Stack", "Stack<Square, 2>"] {
+        let path = ["geo", "shapes", name, "push"].map(str::to_owned);
+        let id = lsdocs_apidoc::anchor("rs", &path);
+        assert_eq!(html.matches(&format!("id: \"{id}\"")).count(), 1, "{id}");
+        assert!(html.contains(&format!("#{id}\"")), "{id}");
+    }
+}

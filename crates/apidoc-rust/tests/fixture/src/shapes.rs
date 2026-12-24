@@ -47,3 +47,34 @@ pub struct Shed {
 /// demo();
 /// ```
 pub fn demo() {}
+
+/// A stack of shapes.
+pub struct Stack<S, const N: usize> {
+    shapes: Vec<S>,
+    /// The highest, like [`Square`].
+    pub top: Option<S>,
+}
+
+impl Stack<Circle, 1> {
+    /// Adds a [`Circle`].
+    pub fn push(&mut self, shape: Circle) {
+        self.shapes.push(shape);
+    }
+}
+
+impl Stack<Square, 2> {
+    /// Adds a [`Square`].
+    pub fn push(&mut self, shape: Square) {
+        self.shapes.push(shape);
+    }
+
+    /// Only squares have it.
+    pub fn flat(&self) {}
+}
+
+impl<S, const N: usize> Stack<S, N> {
+    /// The highest, or a [`Shed`].
+    pub fn top(&self) -> Option<&S> {
+        self.top.as_ref()
+    }
+}
