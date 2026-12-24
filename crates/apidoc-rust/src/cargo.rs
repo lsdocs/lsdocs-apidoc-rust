@@ -270,6 +270,37 @@ pub(crate) fn document(
     })
 }
 
+/// Where the crate at `entry` could be mended, if it cannot be documented:
+/// its manifest, and the directories, sources and manifests below it (or
+/// its JSON file).
+pub(crate) fn sources(entry: &CrateEntry, root: &Path) -> Vec<String> {
+    let Some(dir) = entry.directory() else {
+        return vec![entry.path.clone()];
+    };
+    let mut out = vec![join(&dir, "Cargo.toml")];
+    let mut dirs = vec![dir];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "target" {
+                continue;
+            }
+            let path = join(&dir, &name);
+            // Not through links: they may lead back.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(path);
+            } else if name.ends_with(".rs") || name == "Cargo.toml" {
+                out.push(path);
+            }
+        }
+        out.push(dir);
+    }
+    out
+}
+
 /// The error of a run stopped because the plugin is shutting down.
 pub(crate) const CANCELLED: &str = "cancelled: the plugin is shutting down";
 

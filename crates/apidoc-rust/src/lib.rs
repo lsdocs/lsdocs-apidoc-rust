@@ -45,7 +45,7 @@
 //!   parsed as any page is: a heading is a section where it is written,
 //!   and a fenced directive a directive. An intra-doc link to an item
 //!   documented by the plugin (in any of its crates) is a reference to it
-//!   (an `rs:obj` role); one to another crate's item, a link to its
+//!   (the role for its kind, such as `rs:struct`); one to another crate's item, a link to its
 //!   rustdoc pages (the standard library's, or docs.rs). Fenced code
 //!   blocks are Rust unless they say otherwise, without their hidden
 //!   (`# `) lines, those written as `code-block` directives too
@@ -213,6 +213,8 @@ impl Language for Rust {
                 Ok(d) => d,
                 Err(message) if run.cancelled() => return Err(message),
                 Err(message) => {
+                    // To see when it is mended.
+                    files.extend(cargo::sources(entry, root));
                     diagnostics.push(problem(message));
                     continue;
                 }

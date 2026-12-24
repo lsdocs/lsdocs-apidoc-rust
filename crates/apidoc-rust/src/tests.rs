@@ -1241,3 +1241,39 @@ async fn generates_pages() {
         assert!(sources.contains(&source), "{source}: {sources:?}");
     }
 }
+
+/// What is changed to make a crate compile, or be there at all.
+#[test]
+fn failed_crate_is_looked_at_again() {
+    let dir = std::env::temp_dir().join(format!("lsdocs-rs-fails-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (file, text) in [
+        (
+            "k/Cargo.toml",
+            "[package]\nname = \"k\"\nedition = \"2021\"\n[workspace]\n",
+        ),
+        ("k/src/lib.rs", "pub mod foo;\n"),
+        ("k/src/in/notes.txt", ""),
+        ("k/target/x.rs", ""),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let options = with_target(json!({"crates": ["k", "later/Cargo.toml", "x.json"]}));
+    let found = Rust.extract(&options, &dir, &Run::detached()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found.diagnostics.len(), 3, "{:?}", found.diagnostics);
+    assert_eq!(
+        found.files,
+        [
+            "k",
+            "k/Cargo.toml",
+            "k/src",
+            "k/src/in",
+            "k/src/lib.rs",
+            "later/Cargo.toml",
+            "x.json",
+        ]
+    );
+}
