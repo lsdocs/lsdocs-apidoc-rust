@@ -167,9 +167,31 @@ fn rewrite(
         item.docs_map = map;
     }
     item.docs_nodes = nodes;
+    if let Some(signature) = &mut item.signature {
+        signature.links.retain_mut(|link| {
+            let id = link.target.first().and_then(|id| id.parse().ok());
+            let Some((path, kind)) = id.and_then(|id| named(krate, extracted, &Id(id))) else {
+                return false;
+            };
+            link.target = path;
+            role(kind).clone_into(&mut link.role);
+            true
+        });
+    }
     for member in &mut item.members {
         rewrite(member, krate, extracted, names, sources);
     }
+}
+
+/// The path and kind of the item a signature names: where it is documented,
+/// or its own in another crate. None for a private one.
+fn named(krate: &Crate, extracted: &Extracted, id: &Id) -> Option<(Vec<String>, Option<RdKind>)> {
+    if let Some(path) = extracted.documented.get(id) {
+        let kind = krate.index.get(id).map(|i| i.inner.item_kind());
+        return Some((path.clone(), kind));
+    }
+    let summary = krate.paths.get(id).filter(|s| s.crate_id != 0)?;
+    Some((summary.path.clone(), Some(summary.kind)))
 }
 
 /// What rustdoc's item `id` is to a link.
@@ -497,7 +519,7 @@ impl Walker<'_> {
             }
             ItemEnum::StructField(t) => {
                 let mut item = Item::new(ItemKind::Field, full.clone());
-                item.ty = Some(types::ty(t));
+                item.ty = Some(types::plain(&types::ty(t)));
                 item.signature = Some(text(format!("{pub_}{name}: {}", types::ty(t))));
                 item
             }
@@ -590,7 +612,7 @@ impl Walker<'_> {
                     .unwrap_or_default();
                 let written: Vec<&str> = inputs.iter().map(|(_, w)| w.as_str()).collect();
                 let one_line = format!("{head}({}){output}", written.join(", "));
-                let mut text = if one_line.len() > MAX_LINE {
+                let mut text = if types::plain(&one_line).len() > MAX_LINE {
                     format!("{head}(\n    {},\n){output}", written.join(",\n    "))
                 } else {
                     one_line
@@ -614,7 +636,7 @@ impl Walker<'_> {
                         .iter()
                         .map(|(n, t)| Param {
                             name: n.clone(),
-                            ty: Some(types::ty(t)),
+                            ty: Some(types::plain(&types::ty(t))),
                             default: None,
                             kind: if n == "self" {
                                 ParamKind::Receiver
@@ -623,9 +645,9 @@ impl Walker<'_> {
                             },
                         })
                         .collect(),
-                    returns: f.sig.output.as_ref().map(types::ty),
+                    returns: f.sig.output.as_ref().map(|t| types::plain(&types::ty(t))),
                     modifiers,
-                    text: Some(text),
+                    ..types::linked(&text)
                 });
                 item
             }
@@ -639,7 +661,7 @@ impl Walker<'_> {
                 item.bases = t
                     .bounds
                     .iter()
-                    .map(|b| types::bounds(std::slice::from_ref(b)))
+                    .map(|b| types::plain(&types::bounds(std::slice::from_ref(b))))
                     .collect();
                 item.signature = Some(generic(
                     format!(
@@ -682,7 +704,7 @@ impl Walker<'_> {
             }
             ItemEnum::TypeAlias(t) => {
                 let mut item = Item::new(ItemKind::TypeAlias, full.clone());
-                item.ty = Some(types::ty(&t.type_));
+                item.ty = Some(types::plain(&types::ty(&t.type_)));
                 item.signature = Some(generic(
                     format!(
                         "{pub_}type {name}{}{} = {};",
@@ -702,7 +724,7 @@ impl Walker<'_> {
                     const_.expr.clone()
                 };
                 let value = cut(&value);
-                item.ty = Some(types::ty(type_));
+                item.ty = Some(types::plain(&types::ty(type_)));
                 item.value = Some(value.clone());
                 item.signature = Some(text(format!(
                     "{pub_}const {name}: {} = {value};",
@@ -713,7 +735,7 @@ impl Walker<'_> {
             ItemEnum::Static(s) => {
                 let mut item = Item::new(ItemKind::Variable, full.clone());
                 item.construct = Some("static".into());
-                item.ty = Some(types::ty(&s.type_));
+                item.ty = Some(types::plain(&types::ty(&s.type_)));
                 let value = cut(&s.expr);
                 let value = if value.is_empty() {
                     String::new()
@@ -771,7 +793,7 @@ impl Walker<'_> {
             }
             ItemEnum::AssocConst { type_, value, .. } => {
                 let mut item = Item::new(ItemKind::Constant, full.clone());
-                item.ty = Some(types::ty(type_));
+                item.ty = Some(types::plain(&types::ty(type_)));
                 let value = value
                     .as_deref()
                     .filter(|v| *v != "_")
@@ -796,7 +818,7 @@ impl Walker<'_> {
                 }
                 text.push_str(&types::where_clause(generics));
                 if let Some(t) = type_ {
-                    item.ty = Some(types::ty(t));
+                    item.ty = Some(types::plain(&types::ty(t)));
                     text.push_str(&format!(" = {}", types::ty(t)));
                 }
                 text.push(';');
@@ -922,7 +944,7 @@ impl Walker<'_> {
                     }
                 }
                 Some(trait_) => {
-                    item.bases.push(types::path(trait_));
+                    item.bases.push(types::plain(&types::path(trait_)));
                     traits.push(impl_line(imp, trait_));
                 }
             }
@@ -935,7 +957,7 @@ impl Walker<'_> {
     /// The generic arguments of the type an impl is for, `<Square, 2>`: the
     /// defaults of its parameters if the impl leaves them out.
     fn arguments(&self, for_: &Type) -> String {
-        if let Some((_, arguments)) = types::ty(for_).split_once('<') {
+        if let Some((_, arguments)) = types::plain(&types::ty(for_)).split_once('<') {
             return format!("<{arguments}");
         }
         let Type::ResolvedPath(path) = for_ else {
@@ -951,7 +973,9 @@ impl Walker<'_> {
             .params
             .iter()
             .filter_map(|p| match &p.kind {
-                GenericParamDefKind::Type { default, .. } => default.as_ref().map(types::ty),
+                GenericParamDefKind::Type { default, .. } => {
+                    default.as_ref().map(|t| types::plain(&types::ty(t)))
+                }
                 GenericParamDefKind::Const { default, .. } => default.clone(),
                 GenericParamDefKind::Lifetime { .. } => None,
             })
@@ -969,7 +993,7 @@ impl Walker<'_> {
             .iter()
             .filter_map(|id| match self.krate.index.get(id).map(|i| &i.inner) {
                 Some(ItemEnum::Impl(imp)) if !imp.is_synthetic => {
-                    let shown = types::ty(&imp.for_);
+                    let shown = types::plain(&types::ty(&imp.for_));
                     Some(match &imp.for_ {
                         Type::ResolvedPath(p) => {
                             format!(
@@ -1016,7 +1040,7 @@ fn negative(imp: &Impl) -> &'static str {
 }
 
 fn generics_of(imp: &Impl) -> String {
-    let params = types::params(&imp.generics);
+    let params = types::plain(&types::params(&imp.generics));
     if params.is_empty() {
         String::new()
     } else {
@@ -1030,7 +1054,7 @@ fn impl_line(imp: &Impl, trait_: &rustdoc_types::Path) -> String {
     format!(
         "- {}[`{}`]({}){}",
         negative(imp),
-        types::path(trait_),
+        types::plain(&types::path(trait_)),
         trait_.id.0,
         generics_of(imp)
     )
@@ -1044,17 +1068,13 @@ fn visibility(v: &RdVisibility) -> Visibility {
 }
 
 fn text(text: String) -> Signature {
-    Signature {
-        text: Some(text),
-        ..Signature::default()
-    }
+    types::linked(&text)
 }
 
 fn generic(text: String, generics: &rustdoc_types::Generics) -> Signature {
     Signature {
         generics: types::param_list(generics),
-        text: Some(text),
-        ..Signature::default()
+        ..types::linked(&text)
     }
 }
 
