@@ -130,11 +130,9 @@ nightly-2026-11-14 --profile minimal`), or the `toolchain` setting's.
   it.
 - Progress counts the crates documented; cargo reports no total for the
   units it builds, so there is no percentage within a crate.
-- Types in signatures are text, not links to their items (rustdoc's
-  JSON has the ids to link them).
+- The types and traits a signature names are links to where these crates
+  document them. Those of other crates, the standard library's too, are
+  links only if an inventory ext-ref reads has them, by the path of their
+  definition (`core::option::Option`); others stay text.
 - Links to unpublished crates go to docs.rs pages that do not exist
   yet.
-
-## TODO
-
-- [ ] Link types in signatures to their items.

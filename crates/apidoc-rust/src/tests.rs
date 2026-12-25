@@ -1292,3 +1292,109 @@ fn failed_crate_is_looked_at_again() {
         ]
     );
 }
+
+/// The types a signature names are links, by the items rustdoc says they
+/// are.
+#[test]
+fn types_in_signatures_are_links() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    let links = |path: &str| -> Vec<String> {
+        let signature = find(&found.items, path).signature.as_ref().unwrap();
+        let text = signature.text.as_deref().unwrap();
+        let of = |at: [u32; 2]| &text[at[0] as usize..at[1] as usize];
+        let links = signature.links.iter();
+        links
+            .map(|l| format!("{}: {} {}", of(l.at), l.role, l.target.join("::")))
+            .collect()
+    };
+    let point = "Point: struct geo::Point";
+    assert_eq!(links("geo::Point::ORIGIN"), [point]);
+    assert_eq!(
+        links("geo::Point::shift"),
+        ["Into: trait core::convert::Into", point]
+    );
+    assert_eq!(links("geo::shapes::Circle::center"), [point]);
+    assert_eq!(links("geo::Area"), ["Debug: trait core::fmt::Debug"]);
+    assert_eq!(
+        links("geo::CopyArea"),
+        ["Area: trait geo::Area", "Copy: trait core::marker::Copy"]
+    );
+    // On more lines, each where it is written.
+    assert_eq!(
+        links("geo::total"),
+        [
+            "Option: enum core::option::Option",
+            "Result: enum core::result::Result",
+            "String: struct alloc::string::String",
+            "IntoIterator: trait core::iter::traits::collect::IntoIterator",
+            "Area: trait geo::Area",
+        ]
+    );
+    assert_eq!(
+        links("geo::shapes::Crate"),
+        ["Circle: struct geo::shapes::Circle"]
+    );
+    assert_eq!(links("geo::layout::to_px"), ["Px: struct geo::layout::Px"]);
+    assert_eq!(links("geo::Point::new"), [""; 0]);
+    // What is not a signature is only text.
+    let all = serde_json::to_string(&found.items).unwrap();
+    assert!(!all.contains(['\u{fdd0}', '\u{fdd1}', '\u{fdd2}']));
+}
+
+/// A signature is laid out by what is shown of it.
+#[test]
+fn links_do_not_count_as_width() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    assert!(!sig(&found.items, "geo::shapes::Stack::top").contains('\n'));
+    assert!(sig(&found.items, "geo::total").starts_with("pub fn total<'a, I, A>(items: I, "));
+}
+
+#[tokio::test]
+async fn placed_types_are_links() {
+    let page = "```{rs:auto-function} geo::layout::to_px\n```\n\n```{rs:auto-struct} geo::layout::Px\n```\n";
+    let out = run_page(page).await;
+    let (doc, diagnostics) = &out[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(
+        links(&doc.children).contains(&"Px -> #rs.geo.layout.Px".to_owned()),
+        "{:?}",
+        links(&doc.children)
+    );
+}
+
+/// Two crates, `dep` with items of a private module, which `user` names.
+#[test]
+fn links_lead_to_where_another_crate_documents_an_item() {
+    let ws = std::env::temp_dir().join(format!("lsdocs-apidoc-rust-dep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    write_crate(&ws.join("dep"), "dep", "");
+    write_crate(
+        &ws.join("user"),
+        "user",
+        "[dependencies]\ndep = { path = \"../dep\" }\n",
+    );
+    let dep = "pub mod prelude { pub use crate::inner::{Al, Thing}; }\n\
+        mod inner {\n    pub struct Thing;\n    pub enum Old {}\n    pub type Al = u8;\n    pub struct Hidden;\n}\n\
+        pub use inner::{Al, Old as New, Thing};\n\
+        /// Own.\npub fn own(a: Al, b: Thing, \u{e9}: inner::Hidden) -> Thing { b }\n";
+    let user = "struct Private;\n/// See [`dep::Thing`].\n\
+        #[allow(private_interfaces)]\npub fn f(a: dep::Thing, b: dep::New, c: Private) {}\n";
+    std::fs::write(ws.join("dep/src/lib.rs"), dep).unwrap();
+    std::fs::write(ws.join("user/src/lib.rs"), user).unwrap();
+    let options = with_target(json!({"crates": ["user", "dep"]}));
+    let found = Rust.extract(&options, &ws, &Run::detached()).unwrap();
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    let targets = |path: &str| -> Vec<String> {
+        let links = &find(&found.items, path).signature.as_ref().unwrap().links;
+        links.iter().map(|l| l.target.join("::")).collect()
+    };
+    assert_eq!(targets("user::f"), ["dep::Thing", "dep::New"]);
+    // The shorter of two paths, whichever comes first; none to a private
+    // item.
+    assert_eq!(targets("dep::own"), ["dep::Al", "dep::Thing", "dep::Thing"]);
+    assert!(matches!(
+        &find(&found.items, "user::f").docs_nodes[0].node,
+        DocNode::Role { target, .. } if target == "dep::Thing"
+    ));
+}

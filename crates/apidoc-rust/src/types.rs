@@ -1,5 +1,9 @@
 //! rustdoc's types, generics and bounds written as Rust.
+//!
+//! What is written marks the names of items with their rustdoc ids:
+//! `marks::linked` makes them links, [`plain`] leaves them out.
 
+use lsdocs_apidoc::marks::{mark, plain};
 use rustdoc_types::{
     AssocItemConstraint, AssocItemConstraintKind, FunctionHeader, FunctionPointer,
     FunctionSignature, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
@@ -79,7 +83,7 @@ fn list(items: impl Iterator<Item = String>) -> String {
 pub(crate) fn path(p: &Path) -> String {
     let args = p.args.as_deref().map(generic_args).unwrap_or_default();
     let name = p.path.rsplit("::").next().unwrap_or(&p.path);
-    format!("{name}{args}")
+    format!("{}{args}", mark(p.id.0, name))
 }
 
 fn generic_args(args: &GenericArgs) -> String {
@@ -226,7 +230,7 @@ pub(crate) fn params(generics: &Generics) -> String {
     }
 }
 
-/// Generic parameters each as written, for the model.
+/// Generic parameters each as written (without marks), for the model.
 pub(crate) fn param_list(generics: &Generics) -> Vec<String> {
     generics
         .params
@@ -240,7 +244,7 @@ pub(crate) fn param_list(generics: &Generics) -> Vec<String> {
                 }
             )
         })
-        .map(param)
+        .map(|p| plain(&param(p)))
         .collect()
 }
 
