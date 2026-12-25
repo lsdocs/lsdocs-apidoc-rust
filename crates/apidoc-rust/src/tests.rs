@@ -1361,3 +1361,40 @@ async fn placed_types_are_links() {
         links(&doc.children)
     );
 }
+
+/// Two crates, `dep` with items of a private module, which `user` names.
+#[test]
+fn links_lead_to_where_another_crate_documents_an_item() {
+    let ws = std::env::temp_dir().join(format!("lsdocs-apidoc-rust-dep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    write_crate(&ws.join("dep"), "dep", "");
+    write_crate(
+        &ws.join("user"),
+        "user",
+        "[dependencies]\ndep = { path = \"../dep\" }\n",
+    );
+    let dep = "pub mod prelude { pub use crate::inner::{Al, Thing}; }\n\
+        mod inner {\n    pub struct Thing;\n    pub enum Old {}\n    pub type Al = u8;\n    pub struct Hidden;\n}\n\
+        pub use inner::{Al, Old as New, Thing};\n\
+        /// Own.\npub fn own(a: Al, b: Thing, \u{e9}: inner::Hidden) -> Thing { b }\n";
+    let user = "struct Private;\n/// See [`dep::Thing`].\n\
+        #[allow(private_interfaces)]\npub fn f(a: dep::Thing, b: dep::New, c: Private) {}\n";
+    std::fs::write(ws.join("dep/src/lib.rs"), dep).unwrap();
+    std::fs::write(ws.join("user/src/lib.rs"), user).unwrap();
+    let options = with_target(json!({"crates": ["user", "dep"]}));
+    let found = Rust.extract(&options, &ws, &Run::detached()).unwrap();
+    let _ = std::fs::remove_dir_all(&ws);
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    let targets = |path: &str| -> Vec<String> {
+        let links = &find(&found.items, path).signature.as_ref().unwrap().links;
+        links.iter().map(|l| l.target.join("::")).collect()
+    };
+    assert_eq!(targets("user::f"), ["dep::Thing", "dep::New"]);
+    // The shorter of two paths, whichever comes first; none to a private
+    // item.
+    assert_eq!(targets("dep::own"), ["dep::Al", "dep::Thing", "dep::Thing"]);
+    assert!(matches!(
+        &find(&found.items, "user::f").docs_nodes[0].node,
+        DocNode::Role { target, .. } if target == "dep::Thing"
+    ));
+}

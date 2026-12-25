@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use lsdocs_apidoc::marks::{self, plain};
 use lsdocs_apidoc::{
     DocNode, Item, ItemKind, Location, Param, ParamKind, RecordedNode, Signature, Visibility,
     docs_map_of_lines,
@@ -83,10 +84,7 @@ pub(crate) fn extract(krate: &Crate) -> Option<Extracted> {
 /// rustdoc pages for others), and the docs map follows. `root` is the
 /// project directory, which the items' files are relative to.
 pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> {
-    let names: HashSet<&str> = crates
-        .iter()
-        .filter_map(|(_, e)| e.root.path.first().map(String::as_str))
-        .collect();
+    let names = Names::of(&crates);
     let mut sources = Sources::new(root);
     let mut out = Vec::new();
     for (krate, extracted) in &crates {
@@ -97,11 +95,46 @@ pub(crate) fn finish(crates: Vec<(Crate, Extracted)>, root: &Path) -> Vec<Item> 
     out
 }
 
+/// What the documented crates call their items.
+struct Names {
+    crates: HashSet<String>,
+    /// Where the items are documented that are defined elsewhere (in a
+    /// private module), by the path and role other crates know them by.
+    exported: HashMap<(Vec<String>, &'static str), Vec<String>>,
+}
+
+impl Names {
+    fn of(crates: &[(Crate, Extracted)]) -> Self {
+        let mut exported = HashMap::new();
+        for (krate, extracted) in crates {
+            for (id, path) in &extracted.documented {
+                if let Some(summary) = krate.paths.get(id)
+                    && summary.path != *path
+                {
+                    let known = (summary.path.clone(), role(Some(summary.kind)));
+                    exported.insert(known, path.clone());
+                }
+            }
+        }
+        let names = crates.iter().filter_map(|(_, e)| e.root.path.first());
+        Self {
+            crates: names.cloned().collect(),
+            exported,
+        }
+    }
+
+    /// The path of the item of `kind` another crate knows as `path`.
+    fn path(&self, path: &[String], kind: RdKind) -> Vec<String> {
+        let exported = self.exported.get(&(path.to_vec(), role(Some(kind))));
+        exported.cloned().unwrap_or_else(|| path.to_vec())
+    }
+}
+
 fn rewrite(
     item: &mut Item,
     krate: &Crate,
     extracted: &Extracted,
-    names: &HashSet<&str>,
+    names: &Names,
     sources: &mut Sources,
 ) {
     let key = key(item);
@@ -170,7 +203,8 @@ fn rewrite(
     if let Some(signature) = &mut item.signature {
         signature.links.retain_mut(|link| {
             let id = link.target.first().and_then(|id| id.parse().ok());
-            let Some((path, kind)) = id.and_then(|id| named(krate, extracted, &Id(id))) else {
+            let Some((path, kind)) = id.and_then(|id| named(krate, extracted, names, &Id(id)))
+            else {
                 return false;
             };
             link.target = path;
@@ -185,17 +219,22 @@ fn rewrite(
 
 /// The path and kind of the item a signature names: where it is documented,
 /// or its own in another crate. None for a private one.
-fn named(krate: &Crate, extracted: &Extracted, id: &Id) -> Option<(Vec<String>, Option<RdKind>)> {
+fn named(
+    krate: &Crate,
+    extracted: &Extracted,
+    names: &Names,
+    id: &Id,
+) -> Option<(Vec<String>, Option<RdKind>)> {
     if let Some(path) = extracted.documented.get(id) {
         let kind = krate.index.get(id).map(|i| i.inner.item_kind());
         return Some((path.clone(), kind));
     }
     let summary = krate.paths.get(id).filter(|s| s.crate_id != 0)?;
-    Some((summary.path.clone(), Some(summary.kind)))
+    Some((names.path(&summary.path, summary.kind), Some(summary.kind)))
 }
 
 /// What rustdoc's item `id` is to a link.
-fn target(krate: &Crate, extracted: &Extracted, names: &HashSet<&str>, id: &Id) -> Target {
+fn target(krate: &Crate, extracted: &Extracted, names: &Names, id: &Id) -> Target {
     if let Some(path) = extracted.documented.get(id) {
         let kind = krate.index.get(id).map(|i| i.inner.item_kind());
         return Target::Item(path.clone(), role(kind));
@@ -209,8 +248,9 @@ fn target(krate: &Crate, extracted: &Extracted, names: &HashSet<&str>, id: &Id) 
     let Some(external) = krate.external_crates.get(&summary.crate_id) else {
         return Target::Text;
     };
-    if names.contains(external.name.as_str()) {
-        return Target::Item(summary.path.clone(), role(Some(summary.kind)));
+    if names.crates.contains(&external.name) {
+        let path = names.path(&summary.path, summary.kind);
+        return Target::Item(path, role(Some(summary.kind)));
     }
     match url(external, &summary.path, &summary.kind) {
         Some(url) => Target::Url(url),
@@ -455,7 +495,7 @@ impl Walker<'_> {
                 } else {
                     format!("{pub_}mod {name}")
                 }));
-                self.documented.insert(*id, full.clone());
+                self.document(*id, &full);
                 item.members = self.module_items(&m.items, &full);
                 item
             }
@@ -482,7 +522,7 @@ impl Walker<'_> {
                     }
                 };
                 item.signature = Some(generic(text, &s.generics));
-                self.documented.insert(*id, full.clone());
+                self.document(*id, &full);
                 match &s.kind {
                     StructKind::Plain { fields, .. } => {
                         item.members = fields
@@ -508,7 +548,7 @@ impl Walker<'_> {
                     ),
                     &u.generics,
                 ));
-                self.documented.insert(*id, full.clone());
+                self.document(*id, &full);
                 item.members = u
                     .fields
                     .iter()
@@ -519,7 +559,7 @@ impl Walker<'_> {
             }
             ItemEnum::StructField(t) => {
                 let mut item = Item::new(ItemKind::Field, full.clone());
-                item.ty = Some(types::plain(&types::ty(t)));
+                item.ty = Some(plain(&types::ty(t)));
                 item.signature = Some(text(format!("{pub_}{name}: {}", types::ty(t))));
                 item
             }
@@ -538,7 +578,7 @@ impl Walker<'_> {
                     ),
                     &e.generics,
                 ));
-                self.documented.insert(*id, full.clone());
+                self.document(*id, &full);
                 item.members = e
                     .variants
                     .iter()
@@ -612,7 +652,7 @@ impl Walker<'_> {
                     .unwrap_or_default();
                 let written: Vec<&str> = inputs.iter().map(|(_, w)| w.as_str()).collect();
                 let one_line = format!("{head}({}){output}", written.join(", "));
-                let mut text = if types::plain(&one_line).len() > MAX_LINE {
+                let mut text = if plain(&one_line).len() > MAX_LINE {
                     format!("{head}(\n    {},\n){output}", written.join(",\n    "))
                 } else {
                     one_line
@@ -636,7 +676,7 @@ impl Walker<'_> {
                         .iter()
                         .map(|(n, t)| Param {
                             name: n.clone(),
-                            ty: Some(types::plain(&types::ty(t))),
+                            ty: Some(plain(&types::ty(t))),
                             default: None,
                             kind: if n == "self" {
                                 ParamKind::Receiver
@@ -645,9 +685,9 @@ impl Walker<'_> {
                             },
                         })
                         .collect(),
-                    returns: f.sig.output.as_ref().map(|t| types::plain(&types::ty(t))),
+                    returns: f.sig.output.as_ref().map(|t| plain(&types::ty(t))),
                     modifiers,
-                    ..types::linked(&text)
+                    ..linked(&text)
                 });
                 item
             }
@@ -661,7 +701,7 @@ impl Walker<'_> {
                 item.bases = t
                     .bounds
                     .iter()
-                    .map(|b| types::plain(&types::bounds(std::slice::from_ref(b))))
+                    .map(|b| plain(&types::bounds(std::slice::from_ref(b))))
                     .collect();
                 item.signature = Some(generic(
                     format!(
@@ -673,7 +713,7 @@ impl Walker<'_> {
                     ),
                     &t.generics,
                 ));
-                self.documented.insert(*id, full.clone());
+                self.document(*id, &full);
                 item.members = t
                     .items
                     .iter()
@@ -704,7 +744,7 @@ impl Walker<'_> {
             }
             ItemEnum::TypeAlias(t) => {
                 let mut item = Item::new(ItemKind::TypeAlias, full.clone());
-                item.ty = Some(types::plain(&types::ty(&t.type_)));
+                item.ty = Some(plain(&types::ty(&t.type_)));
                 item.signature = Some(generic(
                     format!(
                         "{pub_}type {name}{}{} = {};",
@@ -724,7 +764,7 @@ impl Walker<'_> {
                     const_.expr.clone()
                 };
                 let value = cut(&value);
-                item.ty = Some(types::plain(&types::ty(type_)));
+                item.ty = Some(plain(&types::ty(type_)));
                 item.value = Some(value.clone());
                 item.signature = Some(text(format!(
                     "{pub_}const {name}: {} = {value};",
@@ -735,7 +775,7 @@ impl Walker<'_> {
             ItemEnum::Static(s) => {
                 let mut item = Item::new(ItemKind::Variable, full.clone());
                 item.construct = Some("static".into());
-                item.ty = Some(types::plain(&types::ty(&s.type_)));
+                item.ty = Some(plain(&types::ty(&s.type_)));
                 let value = cut(&s.expr);
                 let value = if value.is_empty() {
                     String::new()
@@ -793,7 +833,7 @@ impl Walker<'_> {
             }
             ItemEnum::AssocConst { type_, value, .. } => {
                 let mut item = Item::new(ItemKind::Constant, full.clone());
-                item.ty = Some(types::plain(&types::ty(type_)));
+                item.ty = Some(plain(&types::ty(type_)));
                 let value = value
                     .as_deref()
                     .filter(|v| *v != "_")
@@ -818,7 +858,7 @@ impl Walker<'_> {
                 }
                 text.push_str(&types::where_clause(generics));
                 if let Some(t) = type_ {
-                    item.ty = Some(types::plain(&types::ty(t)));
+                    item.ty = Some(plain(&types::ty(t)));
                     text.push_str(&format!(" = {}", types::ty(t)));
                 }
                 text.push(';');
@@ -850,9 +890,18 @@ impl Walker<'_> {
         {
             field.deprecated = None;
         }
-        self.documented.entry(*id).or_insert_with(|| full.clone());
+        self.document(*id, &full);
         self.ids.insert(key(&item), *id);
         Some(item)
+    }
+
+    /// Notes where an item is documented: at the shortest of its paths, if
+    /// it is re-exported more than once.
+    fn document(&mut self, id: Id, path: &[String]) {
+        let known = self.documented.get(&id);
+        if known.is_none_or(|known| path.len() < known.len()) {
+            self.documented.insert(id, path.to_vec());
+        }
     }
 
     /// Adds a section after an item's doc comment.
@@ -944,7 +993,7 @@ impl Walker<'_> {
                     }
                 }
                 Some(trait_) => {
-                    item.bases.push(types::plain(&types::path(trait_)));
+                    item.bases.push(plain(&types::path(trait_)));
                     traits.push(impl_line(imp, trait_));
                 }
             }
@@ -957,7 +1006,7 @@ impl Walker<'_> {
     /// The generic arguments of the type an impl is for, `<Square, 2>`: the
     /// defaults of its parameters if the impl leaves them out.
     fn arguments(&self, for_: &Type) -> String {
-        if let Some((_, arguments)) = types::plain(&types::ty(for_)).split_once('<') {
+        if let Some((_, arguments)) = plain(&types::ty(for_)).split_once('<') {
             return format!("<{arguments}");
         }
         let Type::ResolvedPath(path) = for_ else {
@@ -974,7 +1023,7 @@ impl Walker<'_> {
             .iter()
             .filter_map(|p| match &p.kind {
                 GenericParamDefKind::Type { default, .. } => {
-                    default.as_ref().map(|t| types::plain(&types::ty(t)))
+                    default.as_ref().map(|t| plain(&types::ty(t)))
                 }
                 GenericParamDefKind::Const { default, .. } => default.clone(),
                 GenericParamDefKind::Lifetime { .. } => None,
@@ -993,7 +1042,7 @@ impl Walker<'_> {
             .iter()
             .filter_map(|id| match self.krate.index.get(id).map(|i| &i.inner) {
                 Some(ItemEnum::Impl(imp)) if !imp.is_synthetic => {
-                    let shown = types::plain(&types::ty(&imp.for_));
+                    let shown = plain(&types::ty(&imp.for_));
                     Some(match &imp.for_ {
                         Type::ResolvedPath(p) => {
                             format!(
@@ -1040,7 +1089,7 @@ fn negative(imp: &Impl) -> &'static str {
 }
 
 fn generics_of(imp: &Impl) -> String {
-    let params = types::plain(&types::params(&imp.generics));
+    let params = plain(&types::params(&imp.generics));
     if params.is_empty() {
         String::new()
     } else {
@@ -1054,7 +1103,7 @@ fn impl_line(imp: &Impl, trait_: &rustdoc_types::Path) -> String {
     format!(
         "- {}[`{}`]({}){}",
         negative(imp),
-        types::plain(&types::path(trait_)),
+        plain(&types::path(trait_)),
         trait_.id.0,
         generics_of(imp)
     )
@@ -1068,13 +1117,24 @@ fn visibility(v: &RdVisibility) -> Visibility {
 }
 
 fn text(text: String) -> Signature {
-    types::linked(&text)
+    linked(&text)
+}
+
+/// A signature of what `written` says. Its links' targets are rustdoc ids
+/// until it is known where the items are documented.
+fn linked(written: &str) -> Signature {
+    let (text, links) = marks::linked(written, |id| Some((vec![id.to_owned()], String::new())));
+    Signature {
+        text: Some(text),
+        links,
+        ..Signature::default()
+    }
 }
 
 fn generic(text: String, generics: &rustdoc_types::Generics) -> Signature {
     Signature {
         generics: types::param_list(generics),
-        ..types::linked(&text)
+        ..linked(&text)
     }
 }
 

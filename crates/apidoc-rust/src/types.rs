@@ -1,67 +1,14 @@
 //! rustdoc's types, generics and bounds written as Rust.
 //!
 //! What is written marks the names of items with their rustdoc ids:
-//! [`linked`] makes them a signature's links, [`plain`] leaves them out.
+//! `marks::linked` makes them links, [`plain`] leaves them out.
 
-use lsdocs_apidoc::{Signature, SignatureLink};
+use lsdocs_apidoc::marks::{mark, plain};
 use rustdoc_types::{
     AssocItemConstraint, AssocItemConstraintKind, FunctionHeader, FunctionPointer,
     FunctionSignature, GenericArg, GenericArgs, GenericBound, GenericParamDef, GenericParamDefKind,
     Generics, Path, PreciseCapturingArg, Term, TraitBoundModifier, Type, WherePredicate,
 };
-
-/// Marks of a name, `ID <id> NAME <name> END`: characters that stand for
-/// nothing in any text.
-const ID: char = '\u{fdd0}';
-const NAME: char = '\u{fdd1}';
-const END: char = '\u{fdd2}';
-
-/// `written` without marks.
-pub(crate) fn plain(written: &str) -> String {
-    unmark(written, |_, _| {})
-}
-
-/// A signature of what `written` says. Its links' targets are rustdoc ids
-/// until it is known where the items are documented.
-pub(crate) fn linked(written: &str) -> Signature {
-    let mut links = Vec::new();
-    let text = unmark(written, |id, at| {
-        links.push(SignatureLink {
-            at,
-            target: vec![id.to_owned()],
-            role: String::new(),
-        });
-    });
-    Signature {
-        text: Some(text),
-        links,
-        ..Signature::default()
-    }
-}
-
-/// `written` without marks, `each` given the id and the place of a marked
-/// name.
-fn unmark(written: &str, mut each: impl FnMut(&str, [u32; 2])) -> String {
-    let mut out = String::with_capacity(written.len());
-    let mut parts = written.split(ID);
-    out.push_str(parts.next().unwrap_or_default());
-    for part in parts {
-        let marked = part
-            .split_once(NAME)
-            .and_then(|(id, rest)| Some((id, rest.split_once(END)?)));
-        let Some((id, (name, rest))) = marked else {
-            out.push_str(part);
-            continue;
-        };
-        let start = out.len();
-        out.push_str(name);
-        if let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(out.len())) {
-            each(id, [start, end]);
-        }
-        out.push_str(rest);
-    }
-    out
-}
 
 /// A type, as Rust writes it.
 pub(crate) fn ty(t: &Type) -> String {
@@ -136,7 +83,7 @@ fn list(items: impl Iterator<Item = String>) -> String {
 pub(crate) fn path(p: &Path) -> String {
     let args = p.args.as_deref().map(generic_args).unwrap_or_default();
     let name = p.path.rsplit("::").next().unwrap_or(&p.path);
-    format!("{ID}{}{NAME}{name}{END}{args}", p.id.0)
+    format!("{}{args}", mark(p.id.0, name))
 }
 
 fn generic_args(args: &GenericArgs) -> String {
