@@ -722,10 +722,13 @@ fn declares_hooks() {
             "construct": "string",
             "group": "boolean",
             "within": {"optional": {"list": "string"}},
+            "within_anchor": {"optional": "string"},
+            "within_text": {"optional": "string"},
             "scope": {"list": "string"},
             "members": {"optional": "boolean"},
             "preset": "any",
             "summary": {"optional": "boolean"},
+            "text": {"optional": "boolean"},
             "span": "any",
             "generated": "boolean"
         }}
