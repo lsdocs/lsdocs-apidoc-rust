@@ -247,6 +247,7 @@ impl Language for Rust {
             items,
             files,
             diagnostics,
+            ..Extracted::default()
         })
     }
 
