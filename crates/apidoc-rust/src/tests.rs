@@ -55,7 +55,7 @@ fn marked(items: &[Item]) -> Vec<String> {
     let all = items.iter().flat_map(Item::walk);
     all.map(|item| {
         let mut text = Rust.signature(item);
-        if let Some([start, end]) = Rust.signature_name(item) {
+        for [start, end] in Rust.signature_names(item).into_iter().rev() {
             text.insert(end as usize, ']');
             text.insert(start as usize, '[');
         }
