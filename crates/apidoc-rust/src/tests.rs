@@ -50,8 +50,96 @@ fn sig(items: &[Item], path: &str) -> String {
     Rust.signature(find(items, path))
 }
 
+/// The signature of each item in `items`, its own name marked as `[name]`.
+fn marked(items: &[Item]) -> Vec<String> {
+    let all = items.iter().flat_map(Item::walk);
+    all.map(|item| {
+        let mut text = Rust.signature(item);
+        if let Some([start, end]) = Rust.signature_name(item) {
+            text.insert(end as usize, ']');
+            text.insert(start as usize, '[');
+        }
+        text
+    })
+    .collect()
+}
+
 fn docs<'a>(items: &'a [Item], path: &str) -> &'a str {
     find(items, path).docs.as_deref().unwrap_or_default()
+}
+
+#[test]
+fn the_own_name_is_marked() {
+    let found = extract(json!({"crates": ["tests/fixture"]}));
+    assert_eq!(
+        marked(&found.items),
+        [
+            "crate [geo]",
+            "pub type [Opaque];",
+            "pub mod [shapes]",
+            "pub mod [one]",
+            "pub struct [Kind];",
+            "pub mod [two]",
+            "pub struct [Kind];",
+            "pub struct [Circle]",
+            "pub [center]: Point",
+            "pub [radius]: f64",
+            "pub struct [Square](pub f64);",
+            "pub struct [Shed]",
+            "pub [width]: f64",
+            "pub [height]: f64",
+            "pub fn [demo]()",
+            "pub struct [Stack]<S, const N: usize>",
+            "pub [top]: Option<S>",
+            "pub fn [push](&mut self, shape: Circle)",
+            "pub fn [push](&mut self, shape: Square)",
+            "pub fn [flat](&self)",
+            "pub fn [top](&self) -> Option<&S>",
+            "pub struct [Crate]<S = Circle>(_);",
+            "pub fn [hold](&self)",
+            "pub fn [hold](&self)",
+            "pub fn [hold](&self)",
+            "pub fn [hold](&self)",
+            "pub mod [layout]",
+            "pub struct [Px];",
+            "pub fn [other]()",
+            "pub fn [to_px]() -> Px",
+            "pub struct [Revealed](pub u8);",
+            "pub use shapes::[Circle];",
+            "pub use std::collections::[HashMap];",
+            "pub struct [Point]",
+            "pub [x]: f64",
+            "pub [y]: f64",
+            "pub const [ORIGIN]: Point;",
+            "pub const fn [new](x: f64, y: f64) -> Self",
+            "pub fn [norm](&self) -> f64",
+            "pub fn [shift](&mut self, by: impl Into<Point>)",
+            "pub trait [Area]: Debug",
+            "type [Unit];",
+            "const [SIDES]: usize = 0;",
+            "fn [area](&self) -> f64;",
+            "fn [double](&self) -> f64 { ... }",
+            "pub enum [Direction]",
+            "[North] = 1",
+            "[East](u32)",
+            "[South] { far: u32 }",
+            "[far]: u32",
+            "pub union [Bits]",
+            "pub [f]: f32",
+            "pub [u]: u32",
+            "pub type [Pair]<T> = (T, T);",
+            "pub const [ANSWER]: u32 = 42;",
+            "pub static mut [COUNT]: usize = 0;",
+            "pub fn [total]<'a, I, A>(items: I, scale: Option<&'a [f64]>) -> Result<f64, String>\nwhere\n    I: IntoIterator<Item = &'a A>,\n    A: Area + 'a,",
+            "pub unsafe extern \"C\" fn [raw](ptr: *const u8, len: usize) -> i32",
+            "pub async fn [later]()",
+            "pub fn [old]()",
+            "pub trait [CopyArea] = Area + Copy;",
+            "macro_rules! [point] {\n    ($x:expr, $y:expr) => { ... };\n}",
+            "pub struct [Secret](pub u8);",
+            "pub fn [globbed]()",
+        ]
+    );
 }
 
 #[test]
@@ -848,7 +936,10 @@ fn declares_hooks() {
         json!([
             {"name": "custom:api-item", "override": true},
             {"name": "custom:api-scope", "override": true},
-            {"name": "custom:api-mention", "override": true}
+            {"name": "custom:api-mention", "override": true},
+            {"name": "custom:api-signature", "override": true},
+            {"name": "custom:api-body", "override": true},
+            {"name": "custom:api-field", "override": true}
         ])
     );
 }
