@@ -105,9 +105,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
-version = "1.16.0"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
+checksum = "355a626255fbe048b67062f9259b69c73477cf818a1e6a2d106bc5a02759bf6d"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -226,9 +226,9 @@ dependencies = [
 
 [[package]]
 name = "downcast-rs"
-version = "2.0.2"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+checksum = "d0eaaf739237e9374ec2c82fa543bf1f14f3fad8554753bdd263482de7ade9c3"
 
 [[package]]
 name = "encoding_rs"
@@ -267,9 +267,9 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+checksum = "0d1b9ec354a411fa7d951de8ee54c378126d56a67bb89840242de8472ee9322c"
 
 [[package]]
 name = "futures-core"
@@ -503,7 +503,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#eea3fc83928a524171dacc85c20f95840b13ab9e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#aaa34438d215608909d711b1a4fc20df433af900"
 dependencies = [
  "serde",
 ]
@@ -511,7 +511,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#eea3fc83928a524171dacc85c20f95840b13ab9e"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#aaa34438d215608909d711b1a4fc20df433af900"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
@@ -541,7 +541,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#c441fcf7a1bc3223a8ec428f2a11c9bcb50d61dc"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#7fa6898a03869ead4a2805e38625cacf47b287d4"
 dependencies = [
  "serde",
  "serde_json",
@@ -550,7 +550,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-markdown"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#af2bb0c88be2759e900fad01092ec9a11832e36d"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#e0ed4676105e421d061ac896f1b2ba018cf03cc2"
 dependencies = [
  "lsdocs-parser-myst",
  "lsdocs-plugin-sdk",
@@ -559,7 +559,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-myst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#af2bb0c88be2759e900fad01092ec9a11832e36d"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#e0ed4676105e421d061ac896f1b2ba018cf03cc2"
 dependencies = [
  "lsdocs-plugin-sdk",
  "markdown-it-rs",
@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#82c9fecb94d6fb5d1d69ea2262fab7d359932a1f"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#daa7462be925658a3e8ea747701ae5b2ff0c45a8"
 dependencies = [
  "lsdocs-plugin-sdk",
  "lsdocs-rst",
@@ -582,7 +582,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#1977fe3e8f0822819c63bf8f9daa0e1a77f14645"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#763fde3d17b86e567ae38e25487c6094aacb6927"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -596,7 +596,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#1977fe3e8f0822819c63bf8f9daa0e1a77f14645"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#763fde3d17b86e567ae38e25487c6094aacb6927"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -606,7 +606,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#6e26aec3b934d4da38571b8346f4ee39612d2918"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#f901acf5434cf84480999f25c12bac687713d215"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -618,7 +618,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#1977fe3e8f0822819c63bf8f9daa0e1a77f14645"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#763fde3d17b86e567ae38e25487c6094aacb6927"
 dependencies = [
  "bytes",
  "futures-util",
@@ -637,7 +637,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#82c9fecb94d6fb5d1d69ea2262fab7d359932a1f"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#daa7462be925658a3e8ea747701ae5b2ff0c45a8"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -838,7 +838,7 @@ dependencies = [
 [[package]]
 name = "rst-linter"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#82c9fecb94d6fb5d1d69ea2262fab7d359932a1f"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#daa7462be925658a3e8ea747701ae5b2ff0c45a8"
 dependencies = [
  "clap",
  "globset",
